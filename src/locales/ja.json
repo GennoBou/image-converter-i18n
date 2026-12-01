@@ -729,5 +729,16 @@
   "1 image left unchanged: the conversion saved less than {minSavingsKB} KB.": "1件の画像を変更せずに維持しました: 変換による削減量が {minSavingsKB} KB 未満でした。",
   "{count} images left unchanged: the conversion saved less than {minSavingsKB} KB.": "{count}件の画像を変更せずに維持しました: 変換による削減量が {minSavingsKB} KB 未満でした。",
   "1 image left unchanged: the converted file was larger.": "1件の画像を変更せずに維持しました: 変換後のファイルサイズが大きくなりました。",
-  "{count} images left unchanged: the converted file was larger.": "{count}件の画像を変更せずに維持しました: 変換後のファイルサイズが大きくなりました。"
+  "{count} images left unchanged: the converted file was larger.": "{count}件の画像を変更せずに維持しました: 変換後のファイルサイズが大きくなりました。",
+  "Open with default app": "デフォルトのアプリで開く",
+  "Cannot open with default app: image is not a file in this vault": "デフォルトのアプリで開けません: 画像がこの保管庫内のファイルではありません",
+  "Open with default app is not available in this version of Obsidian": "このバージョンの Obsidian ではデフォルトのアプリで開く機能を利用できません",
+  "Failed to open with default app": "デフォルトのアプリで開けませんでした",
+  "Perspective correction": "遠近補正",
+  "Perspective selection must be a convex shape": "遠近補正の選択範囲は凸四角形である必要があります",
+  "Perspective selection is too small": "遠近補正の選択範囲が小さすぎます",
+  "Perspective corrected": "遠近補正を適用しました",
+  "Perspective correction failed": "遠近補正に失敗しました",
+  "Apply or cancel the perspective correction first": "先に遠近補正を適用するかキャンセルしてください",
+  "The MD5 hash of the image content. Recommended for clipboard pastes on macOS where filename is generic (e.g. image.png).": "画像コンテンツの MD5 ハッシュ。ファイル名が汎用的（例: image.png）になる macOS でのクリップボード貼り付けに推奨されます。"
 }
