@@ -8,7 +8,7 @@ import en from "./locales/en.json";
 import ja from "./locales/ja.json";
 
 export type TranslationDict = Record<string, string>;
-export type SupportedLocale = "en" | "ja" | string;
+export type SupportedLocale = "en" | "ja" | (string & {});
 
 export interface LocalizeConfig {
     language?: string;
@@ -20,11 +20,11 @@ export interface LocalizeConfig {
 }
 
 const builtinTranslations: Record<string, TranslationDict> = {
-    en: en as TranslationDict,
-    ja: ja as TranslationDict,
+    en,
+    ja,
 };
 
-let customTranslations: Record<string, TranslationDict> = {};
+const customTranslations: Record<string, TranslationDict> = {};
 
 /**
  * Detect current Obsidian locale
@@ -88,7 +88,7 @@ export async function initLocalizeJson(app: App, manifest: PluginManifest): Prom
                 language: "",
                 resource: builtinTranslations.en || {},
             };
-            await app.vault.adapter.write(localizePath, JSON.stringify(initialTemplate, null, 2) + "\n");
+            await app.vault.adapter.write(localizePath, `${JSON.stringify(initialTemplate, null, 2)}\n`);
             return;
         }
 
@@ -112,7 +112,7 @@ export async function initLocalizeJson(app: App, manifest: PluginManifest): Prom
  */
 function interpolate(template: string, params?: Record<string, string | number>): string {
     if (!params) return template;
-    return template.replace(/\{(\w+)\}/g, (match, key) => {
+    return template.replace(/\{(\w+)\}/g, (match: string, key: string) => {
         return Object.prototype.hasOwnProperty.call(params, key) ? String(params[key]) : match;
     });
 }
@@ -121,9 +121,10 @@ function interpolate(template: string, params?: Record<string, string | number>)
  * Translate a message by original English text
  * Fallback chain: Custom Locale -> Built-in Locale -> Built-in 'en' -> Raw Key
  */
+// eslint-disable-next-line id-length -- Standard i18n translation helper name
 export function t(key: string, params?: Record<string, string | number>, forcedLocale?: string): string {
     const locale = (forcedLocale || getObsidianLocale()).toLowerCase();
-    const shortLocale = locale.split("-")[0];
+    const [shortLocale] = locale.split("-");
 
     // 1. Look in custom translations
     if (customTranslations[locale]?.[key]) {
