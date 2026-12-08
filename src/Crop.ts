@@ -113,13 +113,8 @@ export class Crop extends Modal {
                     this.startX = e.clientX - rect.left;
                     this.startY = e.clientY - rect.top;
                     
-                    this.selectionArea.setCssStyles({
-                        display: 'block',
-                        left: `${this.startX}px`,
-                        top: `${this.startY}px`,
-                        width: '0',
-                        height: '0'
-                    });
+                    this.selectionArea.show();
+                    this.setSelectionBox({ left: this.startX, top: this.startY, width: 0, height: 0 });
                 }
             }
         });
@@ -166,7 +161,7 @@ export class Crop extends Modal {
         });
 
         // Perspective quad handle dragging
-        this.componentContainer.registerDomEvent(document, 'mousemove', (e: MouseEvent) => {
+        this.componentContainer.registerDomEvent(this.modalEl.ownerDocument, 'mousemove', (e: MouseEvent) => {
             if (!this.perspectiveMode || this.draggingHandle < 0 || !this.perspectiveQuad) {
                 return;
             }
@@ -179,7 +174,7 @@ export class Crop extends Modal {
             this.updatePerspectivePreview();
         });
 
-        this.componentContainer.registerDomEvent(document, 'mouseup', () => {
+        this.componentContainer.registerDomEvent(this.modalEl.ownerDocument, 'mouseup', () => {
             this.draggingHandle = -1;
         });
     }
@@ -201,7 +196,7 @@ export class Crop extends Modal {
 			
 		// Create selection area
 		this.selectionArea = this.cropContainer.createDiv('selection-area');
-		this.selectionArea.setCssStyles({ display: 'none' });
+		this.selectionArea.hide();
 	
 		// Register events early so drawing works even before image load completes
 		this.setupEventListeners();
@@ -217,7 +212,7 @@ export class Crop extends Modal {
 		
 		// Add transform controls
 		this.createTransformControls(aspectRatioContainer);
-		aspectRatioContainer.createEl('span', { text: ' ' });
+		aspectRatioContainer.createSpan({ text: ' ' });
 		
 		// Create ratio buttons container
 		const ratioButtonsContainer = aspectRatioContainer.createDiv('ratio-buttons-container');
@@ -271,7 +266,7 @@ export class Crop extends Modal {
 			cls: 'custom-ratio-input'
 		});
 		
-		customRatioContainer.createEl('span', { text: ':' });
+		customRatioContainer.createSpan({ text: ':' });
 		
 		const heightInput = customRatioContainer.createEl('input', {
 			type: 'number',
@@ -304,7 +299,7 @@ export class Crop extends Modal {
 		this.createImageControls(modalHeader);
 
         // Early Escape key handler so reset works even before image load completes
-        this.componentContainer.registerDomEvent(document, 'keydown', (e: KeyboardEvent) => {
+        this.componentContainer.registerDomEvent(this.modalEl.ownerDocument, 'keydown', (e: KeyboardEvent) => {
             // In perspective mode Escape is taken by perspectiveScope.
             if (e.key === 'Escape' && !this.perspectiveMode) {
                 this.resetSelection();
@@ -333,7 +328,7 @@ export class Crop extends Modal {
         const imageUrl = URL.createObjectURL(blob);
 
         // Create and load the original image
-        this.originalImage = document.createElement('img');
+        this.originalImage = createEl('img');
         this.originalImage.className = 'crop-original-image';
 
         // Append the image element immediately so tests (and UI) can reference it before load
@@ -404,12 +399,10 @@ export class Crop extends Modal {
 		modalHeight = Math.max(this.MIN_HEIGHT, modalHeight);
 	
 		// Apply styles
+		// Centring comes from styles.css (.crop-tool-modal .modal)
 		modalElement.setCssStyles({
 			width: `${modalWidth}px`,
-			height: `${modalHeight}px`,
-			top: '50%',
-			left: '50%',
-			transform: 'translate(-50%, -50%)'
+			height: `${modalHeight}px`
 		});
 	}
 
@@ -499,9 +492,9 @@ export class Crop extends Modal {
 
 		// Rotation controls
 		const rotationContainer = controlsContainer.createDiv({ cls: 'control-group rotation-controls' });
-		rotationContainer.createEl('span', { text: t('Rotation: '), cls: 'control-label' });
+		rotationContainer.createSpan({ text: t('Rotation: '), cls: 'control-label' });
 
-		const rotationValue = rotationContainer.createEl('span', {
+		const rotationValue = rotationContainer.createSpan({
 			text: '0°',
 			cls: 'rotation-value'
 		});
@@ -519,9 +512,9 @@ export class Crop extends Modal {
 
 		// Zoom controls
 		const zoomContainer = controlsContainer.createDiv({ cls: 'control-group zoom-controls' });
-		zoomContainer.createEl('span', { text: t('Zoom: '), cls: 'control-label' });
+		zoomContainer.createSpan({ text: t('Zoom: '), cls: 'control-label' });
 
-		const zoomValue = zoomContainer.createEl('span', {
+		const zoomValue = zoomContainer.createSpan({
 			text: '100%',
 			cls: 'zoom-value'
 		});
@@ -638,11 +631,9 @@ export class Crop extends Modal {
 			initialTop = parseInt(this.selectionArea.style.top) || 0;
 			dragStartX = e.clientX;
 			dragStartY = e.clientY;
-			
-			this.selectionArea.setCssStyles({ cursor: 'move' });
 		});
 	
-		this.componentContainer.registerDomEvent(document, 'mousemove', (e: MouseEvent) => {
+		this.componentContainer.registerDomEvent(this.modalEl.ownerDocument, 'mousemove', (e: MouseEvent) => {
 			if (!isDragging) return;
 	
 			// Calculate the distance moved from the start position
@@ -668,9 +659,8 @@ export class Crop extends Modal {
 			});
 		});
 	
-		this.componentContainer.registerDomEvent(document, 'mouseup', (e: MouseEvent) => {
+		this.componentContainer.registerDomEvent(this.modalEl.ownerDocument, 'mouseup', (e: MouseEvent) => {
 			isDragging = false;
-			this.selectionArea.setCssStyles({ cursor: 'move' });
 		});
 	}
 
@@ -747,7 +737,7 @@ export class Crop extends Modal {
 		];
 	
 		handles.forEach(position => {
-			const handle = document.createElement('div');
+			const handle = createDiv();
 			handle.className = `resize-handle ${position}-resize`;
 			this.selectionArea.appendChild(handle);
 		});
@@ -781,7 +771,7 @@ export class Crop extends Modal {
 			});
 		});
 	
-		this.componentContainer.registerDomEvent(document, 'mousemove', (e: MouseEvent) => {
+		this.componentContainer.registerDomEvent(this.modalEl.ownerDocument, 'mousemove', (e: MouseEvent) => {
 			if (!isResizing) return;
 	
 			const deltaX = e.clientX - startX;
@@ -870,19 +860,26 @@ export class Crop extends Modal {
 			});
 		});
 	
-		this.componentContainer.registerDomEvent(document, 'mouseup', (e: MouseEvent) => {
+		this.componentContainer.registerDomEvent(this.modalEl.ownerDocument, 'mouseup', (e: MouseEvent) => {
 			isResizing = false;
 			currentHandle = null;
 		});
 	}
 
 
+    /** Positions and sizes the crop selection, in pixels inside the crop container. */
+    private setSelectionBox(box: { left?: number; top?: number; width?: number; height?: number }) {
+        const styles: Partial<CSSStyleDeclaration> = {};
+        if (box.left !== undefined) styles.left = `${box.left}px`;
+        if (box.top !== undefined) styles.top = `${box.top}px`;
+        if (box.width !== undefined) styles.width = `${box.width}px`;
+        if (box.height !== undefined) styles.height = `${box.height}px`;
+        this.selectionArea.setCssStyles(styles);
+    }
+
     private resetSelection() {
-        this.selectionArea.setCssStyles({
-            display: 'none',
-            width: '0',
-            height: '0'
-        });
+        this.selectionArea.hide();
+        this.setSelectionBox({ width: 0, height: 0 });
 		this.currentPanX = 0;
         this.currentPanY = 0;
 		this.applyTransforms();
@@ -978,17 +975,17 @@ export class Crop extends Modal {
 
 	private buildPerspectiveOverlay() {
 		this.perspectiveOverlay = this.cropContainer.createDiv('perspective-overlay');
-		const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+		const svg = createSvg('svg');
 		svg.setAttribute('class', 'perspective-svg');
 		this.perspectiveSvg = svg;
 		this.perspectiveOverlay.appendChild(svg);
 
-		this.perspectiveDimPath = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+		this.perspectiveDimPath = createSvg('path');
 		this.perspectiveDimPath.setAttribute('class', 'perspective-dim');
 		this.perspectiveDimPath.setAttribute('fill-rule', 'evenodd');
 		svg.appendChild(this.perspectiveDimPath);
 
-		this.perspectiveQuadPolygon = document.createElementNS('http://www.w3.org/2000/svg', 'polygon');
+		this.perspectiveQuadPolygon = createSvg('polygon');
 		this.perspectiveQuadPolygon.setAttribute('class', 'perspective-quad');
 		svg.appendChild(this.perspectiveQuadPolygon);
 
@@ -1114,7 +1111,7 @@ export class Crop extends Modal {
 			// transform again.
 			this.exitPerspectiveMode();
 
-			const originalCanvas = document.createElement('canvas');
+			const originalCanvas = createEl('canvas');
 			const originalCtx = originalCanvas.getContext('2d');
 			if (!originalCtx) {
 				throw new Error('Could not get canvas context');
@@ -1249,7 +1246,7 @@ export class Crop extends Modal {
 			return;
 		}
 		try {
-			const originalCanvas = document.createElement('canvas');
+			const originalCanvas = createEl('canvas');
 			const originalCtx = originalCanvas.getContext('2d');
 			if (!originalCtx) {
 				throw new Error('Could not get canvas context');
@@ -1266,7 +1263,7 @@ export class Crop extends Modal {
 			});
 
 			// Step 2: Apply Cropping to the Rotated Image
-			const finalCanvas = document.createElement('canvas');
+			const finalCanvas = createEl('canvas');
 			const finalCtx = finalCanvas.getContext('2d');
 			if (!finalCtx) {
 				throw new Error('Could not get canvas context for cropping');
