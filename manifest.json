@@ -1,7 +1,7 @@
 {
   "id": "image-converter-i18n",
   "name": "Image Converter (i18n)",
-  "version": "26.9.2",
+  "version": "26.12.8",
   "minAppVersion": "1.13.6",
   "description": "Convert, compress, resize, annotate, markup, draw, crop, rotate, flip, align images directly in Obsidian. Drag-resize, rename with variables, batch process. WEBP, JPG, PNG, HEIC, TIF. (Multilingual Support)",
   "author": "xRyul (i18n by GennoBou)",
