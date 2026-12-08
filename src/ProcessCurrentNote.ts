@@ -13,6 +13,8 @@ import ImageConverterPlugin from './main';
 import { BatchImageProcessor } from './BatchImageProcessor';
 import { CanvasData, CanvasNode } from './canvas-types';
 import { t } from './i18n';
+import { renderBatchRevertToOriginalSettings } from './utils/revertToOriginalSettings';
+import { extensionMatchesFormat } from './utils/imageExtension';
 
 export class ProcessCurrentNote extends Modal {
     private imageCount = 0;
@@ -72,18 +74,18 @@ export class ProcessCurrentNote extends Modal {
 			cls: "image-counts-display",
 		});
 
-		countsDisplay.createEl("span", { text: t("Total images found: ") });
-		this.imageCountDisplay = countsDisplay.createEl("span");
+		countsDisplay.createSpan({ text: t("Total images found: ") });
+		this.imageCountDisplay = countsDisplay.createSpan();
 
 		countsDisplay.createEl("br");
 
-		countsDisplay.createEl("span", { text: t("To be processed: ") });
-		this.processedCountDisplay = countsDisplay.createEl("span");
+		countsDisplay.createSpan({ text: t("To be processed: ") });
+		this.processedCountDisplay = countsDisplay.createSpan();
 
 		countsDisplay.createEl("br");
 
-		countsDisplay.createEl("span", { text: t("Skipped: ") });
-		this.skippedCountDisplay = countsDisplay.createEl("span");
+		countsDisplay.createSpan({ text: t("Skipped: ") });
+		this.skippedCountDisplay = countsDisplay.createSpan();
 
 		// Warning message
 		headerContainer.createEl("p", {
@@ -352,6 +354,12 @@ export class ProcessCurrentNote extends Modal {
 					}),
 			);
 
+		renderBatchRevertToOriginalSettings(
+			settingsContainer.createDiv({ cls: "revert-container" }),
+			this.plugin,
+			"noteOrFolder",
+		);
+
 		// Initialize resize inputs
 		this.updateResizeInputVisibility(
 			this.plugin.settings.ProcessCurrentNoteResizeModalresizeMode,
@@ -584,7 +592,7 @@ export class ProcessCurrentNote extends Modal {
                 if (!(imageFile instanceof TFile) || skipFormats.includes(imageFile.extension.toLowerCase())) {
                     return false; // Skip if not a TFile or in skipFormats
                 }
-                if (skipTargetFormat && imageFile.extension.toLowerCase() === targetFormat) {
+                if (skipTargetFormat && extensionMatchesFormat(imageFile.extension, targetFormat)) {
                     return false; // Skip if skipTargetFormat is true and the image is already in the target format
                 }
                 return true;
@@ -602,7 +610,7 @@ export class ProcessCurrentNote extends Modal {
                 if (skipFormats.includes(file.extension.toLowerCase())) {
                     return false;
                 }
-                if (skipTargetFormat && file.extension.toLowerCase() === targetFormat) {
+                if (skipTargetFormat && extensionMatchesFormat(file.extension, targetFormat)) {
                     return false;
                 }
                 return true;

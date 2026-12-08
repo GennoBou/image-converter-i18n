@@ -15,6 +15,8 @@ import ImageConverterPlugin from './main';
 import { BatchImageProcessor } from './BatchImageProcessor';
 import { CanvasData } from './canvas-types';
 import { t } from './i18n';
+import { renderBatchRevertToOriginalSettings } from './utils/revertToOriginalSettings';
+import { extensionMatchesFormat } from './utils/imageExtension';
 
 enum ImageSource {
     DIRECT = "direct",
@@ -132,6 +134,9 @@ export class ProcessFolderModal extends Modal {
         });
         this.createSkipSettings(skipContainer);
 
+        // The note and canvas windows share this value
+        renderBatchRevertToOriginalSettings(settingsContainer.createDiv({ cls: "revert-container" }), this.plugin, "noteOrFolder");
+
         this.createProcessButton(settingsContainer);
 
     }
@@ -190,22 +195,22 @@ export class ProcessFolderModal extends Modal {
         // Set initial description
         updateDescription(this.selectedImageSource);
         // Image Counts
-        countsDisplay.createEl("span", { text: t("Total images found: ") });
-        this.imageCountDisplay = countsDisplay.createEl("span", {
+        countsDisplay.createSpan({ text: t("Total images found: ") });
+        this.imageCountDisplay = countsDisplay.createSpan({
             text: this.imageCount.toString(),
         });
 
         countsDisplay.createEl("br");
 
-        countsDisplay.createEl("span", { text: t("To be skipped: ") });
-        this.skippedCountDisplay = countsDisplay.createEl("span", {
+        countsDisplay.createSpan({ text: t("To be skipped: ") });
+        this.skippedCountDisplay = countsDisplay.createSpan({
             text: this.skippedCount.toString(),
         });
 
         countsDisplay.createEl("br");
 
-        countsDisplay.createEl("span", { text: t("To be processed: ") });
-        this.processedCountDisplay = countsDisplay.createEl("span", {
+        countsDisplay.createSpan({ text: t("To be processed: ") });
+        this.processedCountDisplay = countsDisplay.createSpan({
             text: this.processedCount.toString(),
         });
 
@@ -734,7 +739,7 @@ export class ProcessFolderModal extends Modal {
             total++;
             if (skipFormats.includes(image.extension.toLowerCase())) {
                 skipped++;
-            } else if (skipTargetFormat && image.extension.toLowerCase() === targetFormat) {
+            } else if (skipTargetFormat && extensionMatchesFormat(image.extension, targetFormat)) {
                 skipped++;
             } else {
                 processed++;
@@ -745,7 +750,7 @@ export class ProcessFolderModal extends Modal {
             total++;
             if (skipFormats.includes(image.extension.toLowerCase())) {
                 skipped++;
-            } else if (skipTargetFormat && image.extension.toLowerCase() === targetFormat) {
+            } else if (skipTargetFormat && extensionMatchesFormat(image.extension, targetFormat)) {
                 skipped++;
             } else {
                 processed++;

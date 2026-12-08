@@ -256,6 +256,8 @@ export function fakeVault(options: {
     
     // Adapter operations
     adapter: {
+      // A file's address in the page, as on a desktop
+      getResourcePath: vi.fn((path: string) => makeObsidianAppResourcePath(path)),
       exists: vi.fn(async (path: string) => {
         if (path === '/' || path === '') return true;
         return files.some(fileItem => fileItem.path === path) || folders.some(folderItem => folderItem.path === path);
@@ -341,6 +343,7 @@ export function fakeVault(options: {
     
     // Events (simplified)
     on: vi.fn(),
+    offref: vi.fn(),
     off: vi.fn(),
     trigger: vi.fn(),
     tryTrigger: vi.fn()
@@ -446,8 +449,11 @@ export function fakeWorkspace(options: {
       };
     }),
     
+    // No open notes unless a test gives some
+    getLeavesOfType: vi.fn((_type: string) => []),
     on: vi.fn(),
     off: vi.fn(),
+    offref: vi.fn(),
     trigger: vi.fn(),
     tryTrigger: vi.fn()
   } as Partial<Workspace>;

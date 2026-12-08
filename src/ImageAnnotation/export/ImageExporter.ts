@@ -1,7 +1,6 @@
 import { App, Notice, TFile } from 'obsidian';
 import { Canvas, FabricImage, ImageFormat, type TMat2D } from 'fabric';
 import { ExtendedImageFormat } from '../types';
-import { OutputFormat } from '../../ImageConverterSettings';
 import { t } from '../../i18n';
 import mime from '../../mime.min.js';
 import { transferMetadata } from '../../metadata/transferMetadata';
@@ -109,7 +108,7 @@ export class ImageExporter {
             const backgroundImage = firstObject instanceof FabricImage ? firstObject : undefined;
 
             canvas.renderAll();
-            await new Promise(resolve => setTimeout(resolve, 50));
+            await new Promise(resolve => window.setTimeout(resolve, 50));
 
             const bounds = this.calculateBounds(canvas, backgroundImage);
             const { minX, minY, finalWidth, finalHeight, scaleToOriginal } = bounds;
@@ -131,7 +130,7 @@ export class ImageExporter {
             });
 
             canvas.renderAll();
-            await new Promise(resolve => setTimeout(resolve, 100));
+            await new Promise(resolve => window.setTimeout(resolve, 100));
 
             let arrayBuffer: ArrayBuffer | null = null;
 
@@ -322,7 +321,7 @@ export class ImageExporter {
         try {
             const canvasElement = canvas.toCanvasElement(scaleToOriginal);
 
-            const tempCanvas = document.createElement('canvas');
+            const tempCanvas = createEl('canvas');
             tempCanvas.width = finalWidth * scaleToOriginal;
             tempCanvas.height = finalHeight * scaleToOriginal;
             const tempCtx = tempCanvas.getContext('2d');
@@ -390,7 +389,7 @@ export class ImageExporter {
     ): Promise<ArrayBuffer | null> {
         try {
             const nativeCanvas = canvas.getElement();
-            const tempCanvas = document.createElement('canvas');
+            const tempCanvas = createEl('canvas');
             tempCanvas.width = finalWidth * scaleToOriginal;
             tempCanvas.height = finalHeight * scaleToOriginal;
             const tempCtx = tempCanvas.getContext('2d');

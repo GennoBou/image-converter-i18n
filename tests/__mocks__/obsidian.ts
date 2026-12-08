@@ -56,6 +56,13 @@ export class Plugin {
     this.disposables.push(() => (el as any).removeEventListener?.(event, callback, useCapture as any));
   }
   registerInterval(_interval: number, _callback: () => void): number { return 0; }
+  registerEditorExtension(_extension: unknown) {}
+  // The post-processors registered, which a test can run on rendered Markdown
+  markdownPostProcessors: Array<(el: HTMLElement, ctx: any) => unknown> = [];
+  registerMarkdownPostProcessor(postProcessor: (el: HTMLElement, ctx: any) => unknown) {
+    this.markdownPostProcessors.push(postProcessor);
+    return postProcessor;
+  }
   loadData(): Promise<any> { return Promise.resolve({}); }
   saveData(_data: any): Promise<void> { return Promise.resolve(); }
 }
@@ -94,15 +101,55 @@ export class PluginSettingTab {
   app: App;
   plugin: Plugin;
   containerEl: HTMLElement;
-  
+  settingItems: any[] = [];
+
   constructor(app: App, plugin: Plugin) {
     this.app = app;
     this.plugin = plugin;
     this.containerEl = document.createElement('div');
   }
-  
+
+  getSettingDefinitions(): any[] { return []; }
+  update() { this.settingItems = this.getSettingDefinitions(); }
+  refreshDomState() {}
+  getControlValue(key: string): unknown { return (this.plugin as any).settings?.[key]; }
+  setControlValue(key: string, value: unknown): void | Promise<void> {
+    (this.plugin as any).settings[key] = value;
+  }
   display() {}
   hide() {}
+}
+
+// Obsidian 1.13+: a page of settings drawn by its own display()
+export class SettingPage {
+  rootEl: HTMLElement = document.createElement('div');
+  titlebarEl: HTMLElement = document.createElement('div');
+  containerEl: HTMLElement = document.createElement('div');
+  title = '';
+  display() {}
+  hide() {}
+}
+
+export class ExtraButtonComponent {
+  extraSettingsEl: HTMLElement;
+  disabled = false;
+
+  constructor(containerEl: HTMLElement) {
+    this.extraSettingsEl = document.createElement('div');
+    containerEl.appendChild(this.extraSettingsEl);
+  }
+
+  setIcon(_icon: string): this { return this; }
+  setTooltip(text: string): this { this.extraSettingsEl.setAttribute('aria-label', text); return this; }
+  setDisabled(disabled: boolean): this {
+    this.disabled = disabled;
+    this.extraSettingsEl.classList.toggle('is-disabled', disabled);
+    return this;
+  }
+  onClick(callback: () => void): this {
+    this.extraSettingsEl.addEventListener('click', () => { if (!this.disabled) callback(); });
+    return this;
+  }
 }
 
 export class AbstractInputSuggest<T> {
@@ -291,8 +338,9 @@ export class Setting {
   }
   
   setClass(cls: string): this { this.settingEl.classList.add(cls); return this; }
-  setName(_name: string): this { return this; }
-  setDesc(_desc: string): this { return this; }
+  setName(name: string): this { this.nameEl.textContent = name; return this; }
+  setDesc(desc: string): this { this.descEl.textContent = desc; return this; }
+  setHeading(): this { this.settingEl.classList.add('setting-item-heading'); return this; }
   setTooltip(_text: string): this { return this; }
   addText(cb: (text: TextComponent) => void): this { const textComponent = new TextComponent(this.controlEl); cb(textComponent); this.components.push(textComponent); return this; }
   addTextArea(cb: (text: TextComponent) => void): this { const textComponent = new TextComponent(this.controlEl); cb(textComponent); this.components.push(textComponent); return this; }
@@ -303,7 +351,9 @@ export class Setting {
     this.controlEl.appendChild(el);
     const extra = {
       buttonEl: el,
+      extraSettingsEl: el,
       setIcon: (_icon: string) => { /* no-op for tests */ return extra; },
+      setDisabled: (disabled: boolean) => { el.disabled = disabled; return extra; },
       setTooltip: (_text: string) => { el.title = _text; return extra; },
       onClick: (handler: () => void) => { el.addEventListener('click', handler); return extra; }
     } as any;
@@ -475,7 +525,9 @@ export const Platform = {
   isMacOS: false,
   isWin: true,
   isLinux: false,
-  isSafari: false
+  isSafari: false,
+  // As on a desktop: makeObsidianAppResourcePath() in tests/factories/obsidian.ts gives such addresses
+  resourcePathPrefix: 'app://031dbfae41988efb7c10b75582fd510e00ae/'
 };
 
 // Menu and component primitives
@@ -507,17 +559,23 @@ export class Component {
 }
 
 export class MenuItem {
-  private title = '';
-  private icon = '';
+  title = '';
+  icon = '';
+  warning = false;
+  checked: boolean | null = null;
   private click: (() => void) | null = null;
   setTitle(title: string) { this.title = title; return this; }
   setIcon(iconName: string) { this.icon = iconName; return this; }
+  setWarning(isWarning: boolean) { this.warning = isWarning; return this; }
+  setChecked(checked: boolean | null) { this.checked = checked; return this; }
   onClick(cb: () => void) { this.click = cb; return this; }
   trigger() { this.click?.(); }
 }
 
 export class Menu extends Component {
-  private items: MenuItem[] = [];
+  /** The menu that showAtPosition last showed, for tests to pick its items. */
+  static lastShown: Menu | null = null;
+  items: MenuItem[] = [];
   private hideCallbacks: Array<() => void> = [];
   addItem(cb: (item: MenuItem) => void) { const i = new MenuItem(); cb(i); this.items.push(i); return this; }
   addSeparator() { return this; }
@@ -527,6 +585,10 @@ export class Menu extends Component {
     for (const item of this.items) {
       try { item.trigger(); } catch { /* ignore synchronous errors in tests */ }
     }
+    return this;
+  }
+  showAtPosition(_position: { x: number; y: number }, _doc?: Document) {
+    Menu.lastShown = this;
     return this;
   }
   hide() { this.hideCallbacks.forEach((cb) => cb()); this.unload(); return this; }
@@ -539,6 +601,30 @@ export class MarkdownView extends View { editor: any = { getValue: () => '', set
 export class Editor {}
 
 // Utility functions
+export function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  return Buffer.from(buffer).toString('base64');
+}
+
+export interface RequestUrlParam {
+  url: string;
+  method?: string;
+  contentType?: string;
+  body?: string | ArrayBuffer;
+  headers?: Record<string, string>;
+  throw?: boolean;
+}
+export interface RequestUrlResponse {
+  status: number;
+  headers: Record<string, string>;
+  arrayBuffer: ArrayBuffer;
+  text: string;
+  json: any;
+}
+// Tests have no network: a test that downloads gives the answer, e.g. vi.mocked(requestUrl).mockResolvedValue(…)
+export async function requestUrl(request: RequestUrlParam | string): Promise<RequestUrlResponse> {
+  throw new Error(`requestUrl has no network in tests (${typeof request === 'string' ? request : request.url})`);
+}
+
 export function normalizePath(pathname: string): string {
   if (!pathname) return '';
 

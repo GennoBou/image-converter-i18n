@@ -8,6 +8,7 @@ import {
 import ImageConverterPlugin from "./main";
 import { BatchImageProcessor } from "./BatchImageProcessor";
 import { t } from "./i18n";
+import { renderBatchRevertToOriginalSettings } from "./utils/revertToOriginalSettings";
 
 export class ProcessAllVaultModal extends Modal {
     private enlargeReduceSettings: Setting | null = null;
@@ -65,6 +66,8 @@ export class ProcessAllVaultModal extends Modal {
             cls: "skip-container",
         });
         this.createSkipSettings(skipContainer);
+
+        renderBatchRevertToOriginalSettings(settingsContainer.createDiv({ cls: "revert-container" }), this.plugin, "vault");
 
         this.createProcessButton(settingsContainer);
     }
