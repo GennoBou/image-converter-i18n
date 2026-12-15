@@ -14,7 +14,9 @@ import { BatchImageProcessor } from './BatchImageProcessor';
 import { CanvasData, CanvasNode } from './canvas-types';
 import { t } from './i18n';
 import { renderBatchRevertToOriginalSettings } from './utils/revertToOriginalSettings';
+import { renderBatchWindowHeader } from './utils/batchWindowHeader';
 import { extensionMatchesFormat } from './utils/imageExtension';
+import { linkedImageFiles } from './utils/linkedImageFiles';
 
 export class ProcessCurrentNote extends Modal {
     private imageCount = 0;
@@ -47,23 +49,16 @@ export class ProcessCurrentNote extends Modal {
     // We keep this method async to allow await inside.
     async onOpen(): Promise<void> {
 		const { contentEl } = this;
+		// On the content, as in the folder and vault windows, so all three are laid out alike
+		contentEl.addClass("image-convert-modal");
 
-		// Create main container
-		const mainContainer = contentEl.createDiv({
-			cls: "image-convert-modal",
-		});
+		// The header and settings: the image counts go after them
+		const mainContainer = contentEl.createDiv();
 
-		// Header section
-		const headerContainer = mainContainer.createDiv({
-			cls: "modal-header",
-		});
-		headerContainer.createEl("h2", {
-			text: t("Convert, compress and resize"),
-		});
-
-		headerContainer.createEl("h6", {
-			text: t("all images in: {filename}", { filename: `${this.activeFile.basename}.${this.activeFile.extension}` }),
-			cls: "modal-subtitle",
+		renderBatchWindowHeader(mainContainer, {
+			title: t("Convert, compress and resize"),
+			subtitle: t("all images in: {filename}", { filename: `${this.activeFile.basename}.${this.activeFile.extension}` }),
+			warning: t("⚠️ This will modify all images in the current note — please ensure you have backups."),
 		});
 
 		// Initial image counts (fetch these before creating settings)
@@ -86,13 +81,6 @@ export class ProcessCurrentNote extends Modal {
 
 		countsDisplay.createSpan({ text: t("Skipped: ") });
 		this.skippedCountDisplay = countsDisplay.createSpan();
-
-		// Warning message
-		headerContainer.createEl("p", {
-			cls: "modal-warning",
-			 
-			text: t("⚠️ This will modify all images in the current note — please ensure you have backups."),
-		});
 
 		// --- Settings Container ---
 		const settingsContainer = mainContainer.createDiv({
@@ -672,11 +660,7 @@ export class ProcessCurrentNote extends Modal {
     }
 
     private getLinkedImageFiles(file: TFile): TFile[] {
-        const { resolvedLinks } = this.app.metadataCache;
-        const linksInCurrentNote = resolvedLinks[file.path];
-        return Object.keys(linksInCurrentNote)
-            .map(link => this.app.vault.getAbstractFileByPath(link))
-            .filter((file): file is TFile => file instanceof TFile && this.plugin.supportedImageFormats.isSupported(undefined, file.name));
+        return linkedImageFiles(this.app, file, this.plugin.supportedImageFormats);
     }
 
     private updateCountDisplays() {

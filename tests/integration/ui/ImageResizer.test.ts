@@ -928,6 +928,72 @@ describe('ImageResizer additional behaviors (13.4–13.6, 13.7–13.14, 13.19, 1
     });
   });
 
+  // An HTML <img> tag was drawn at its new size and the note kept the old one, so the size was gone once
+  // the note was opened again (#402). The size drawn goes into the tag, and a height only when the tag
+  // gives one or the image is drawn in another shape than its file's (400×300 here).
+  const DATA = 'data:image/png;base64,iVBORw0KGgo=';
+  it.each([
+    { what: 'a data: URL with no size', src: DATA, tag: `<img src="${DATA}"/>`, size: [200, 150], want: `<img width="200" src="${DATA}"/>` },
+    { what: 'a data: URL with a width', src: DATA, tag: `<img src="${DATA}" width="240">`, size: [200, 150], want: `<img src="${DATA}" width="200">` },
+    { what: 'a web address with a width and a height', src: 'https://x.test/a.png?w=1&h=2', tag: '<img src="https://x.test/a.png?w=1&amp;h=2" width=280 height=210>', size: [200, 150], want: '<img src="https://x.test/a.png?w=1&amp;h=2" width=200 height=150>' },
+    { what: 'a vault file', src: 'app://vault/img/Shot%20(1).png?1700000000000', tag: '<img src="img/Shot (1).png" alt="shot">', size: [200, 150], want: '<img width="200" src="img/Shot (1).png" alt="shot">' },
+    { what: 'a style that gives the width', src: DATA, tag: `<img style="border: 1px solid; width: 260px" src="${DATA}">`, size: [200, 150], want: `<img style="border: 1px solid; width: 200px" src="${DATA}">` },
+    { what: 'the image drawn in another shape', src: DATA, tag: `<img src="${DATA}">`, size: [200, 100], want: `<img width="200" height="100" src="${DATA}">` },
+  ])('13.29p Resize saves the size in an HTML <img> tag with $what (#402)', async ({ src, tag, size: [width, height], want }) => {
+    const other = '<img src="data:image/png;base64,OTHER" width="90">';
+    const line = `before ${tag} between ${other} and ![|300](img/Shot%20(10).png) after`;
+    const transaction = vi.fn();
+    const editor = {
+      getValue: () => line,
+      getCursor: () => ({ line: 0, ch: 0 }),
+      getLine: () => line,
+      lastLine: () => 0,
+      transaction,
+      setCursor: vi.fn()
+    };
+    const { resizer, markdownView } = makeResizer({ viewMode: 'source' });
+    (markdownView as any).editor = editor;
+    (resizer as any).editor = editor;
+    const { img } = setupViewWithImageWrapper();
+    img.setAttribute('src', src);
+    Object.defineProperty(img, 'naturalWidth', { value: 400 });
+    Object.defineProperty(img, 'naturalHeight', { value: 300 });
+
+    await (resizer as any).updateMarkdownLink(img, width, height, 'se');
+
+    expect(transaction).toHaveBeenCalledWith({
+      changes: [{
+        from: { line: 0, ch: line.indexOf(tag) },
+        to: { line: 0, ch: line.indexOf(tag) + tag.length },
+        text: want
+      }]
+    });
+  });
+
+  it('13.29q Resize leaves an <img> tag of another image, and one whose size is already the size drawn, as they are', async () => {
+    const line = `<img src="${DATA}" width="200"> <img src="data:image/png;base64,OTHER">`;
+    const transaction = vi.fn();
+    const editor = {
+      getValue: () => line,
+      getCursor: () => ({ line: 0, ch: 0 }),
+      getLine: () => line,
+      lastLine: () => 0,
+      transaction,
+      setCursor: vi.fn()
+    };
+    const { resizer, markdownView } = makeResizer({ viewMode: 'source' });
+    (markdownView as any).editor = editor;
+    (resizer as any).editor = editor;
+    const { img } = setupViewWithImageWrapper();
+    img.setAttribute('src', DATA);
+    Object.defineProperty(img, 'naturalWidth', { value: 400 });
+    Object.defineProperty(img, 'naturalHeight', { value: 300 });
+
+    await (resizer as any).updateMarkdownLink(img, 200, 150, 'se');
+
+    expect(transaction).not.toHaveBeenCalled();
+  });
+
   it('13.29j Active table-cell resize updates the nested editor without corrupting table delimiters', async () => {
     const outerLine = '| ![[image.webp\\|122]] | control |';
     let cellLine = '![[image.webp|122]]';
@@ -2560,5 +2626,119 @@ describe('ImageResizer leaves the images of editor widgets alone (13.36, #446)',
 
     (resizer as any).handleImageHover({ target: web, clientX: 1, clientY: 1 } as any);
     expect(web.classList.contains('image-resize-border')).toBe(true);
+  });
+
+  it('13.36.5 An HTML <img> tag, which Live Preview draws in a span.cm-html-embed, gets handles and scroll-wheel resizing (#402)', () => {
+    const { resizer, content } = setupEditor();
+    const line = document.createElement('div');
+    line.className = 'cm-line';
+    const html = document.createElement('span');
+    html.className = 'cm-html-embed';
+    const tag = document.createElement('img');
+    tag.setAttribute('src', 'data:image/png;base64,iVBORw0KGgo=');
+    setRect(tag, { left: 0, top: 0, width: 200, height: 100 });
+    html.appendChild(tag);
+    line.appendChild(html);
+    content.appendChild(line);
+
+    (resizer as any).handleImageHover({ target: tag } as any);
+    expect((tag as any).matchParent('.image-resize-container')).toBeTruthy();
+    expect(handles()).toBe(8);
+
+    // The scroll-wheel resize takes the wheel over it, as over a Markdown image
+    const wheel = new WheelEvent('wheel', { deltaY: -10, bubbles: true, cancelable: true });
+    tag.dispatchEvent(wheel);
+    expect(wheel.defaultPrevented).toBe(true);
+  });
+});
+
+describe('ImageResizer frame takes the place the theme gives an unaligned image (13.33)', () => {
+  let resizer: ImageResizer;
+
+  beforeEach(() => {
+    ({ resizer } = makeResizer({ viewMode: 'source', overrides: { isScrollResizeEnabled: false } }));
+  });
+
+  /** The image's computed style as computedStyleMap() gives it: margins as written, so auto stays auto */
+  function setComputed(img: HTMLImageElement, values: Record<string, string>) {
+    (img as any).computedStyleMap = () => ({ get: (property: string) => (property in values ? { toString: () => values[property] } : undefined) });
+  }
+
+  function hoverFrame(img: HTMLImageElement): HTMLElement {
+    (resizer as any).handleImageHover({ target: img } as any);
+    return (img as any).matchParent('.image-resize-container') as HTMLElement;
+  }
+
+  it('13.33.1 A block with auto margins (Blue Topaz, in a callout): a block frame with both margins auto', () => {
+    const { img } = setupViewWithImage();
+    setComputed(img, { display: 'block', float: 'none', 'margin-left': 'auto', 'margin-right': 'auto' });
+
+    const frame = hoverFrame(img);
+
+    expect(frame.classList.contains('image-resize-container-block')).toBe(true);
+    expect(frame.classList.contains('image-resize-container-auto-left')).toBe(true);
+    expect(frame.classList.contains('image-resize-container-auto-right')).toBe(true);
+  });
+
+  it('13.33.2 A block pushed right by an auto left margin keeps it, and a set right margin stays on the image', () => {
+    const { img } = setupViewWithImage();
+    setComputed(img, { display: 'block', float: 'none', 'margin-left': 'auto', 'margin-right': '0px' });
+
+    const frame = hoverFrame(img);
+
+    expect(frame.classList.contains('image-resize-container-block')).toBe(true);
+    expect(frame.classList.contains('image-resize-container-auto-left')).toBe(true);
+    expect(frame.classList.contains('image-resize-container-auto-right')).toBe(false);
+  });
+
+  it('13.33.3 An inline image keeps the inline frame, at the bottom of the line as an embed\'s image is', () => {
+    const { img } = setupViewWithImage();
+    setComputed(img, { display: 'inline', float: 'none', 'margin-left': '0px', 'margin-right': '0px', 'vertical-align': 'bottom' });
+
+    const frame = hoverFrame(img);
+
+    expect(frame.classList.contains('image-resize-container-block')).toBe(false);
+    expect(frame.style.verticalAlign).toBe('');
+  });
+
+  it('13.33.3b An inline image on the text\'s baseline (an HTML <img> tag) puts the frame there, keeping the room for descenders', () => {
+    const { img } = setupViewWithImage();
+    setComputed(img, { display: 'inline', float: 'none', 'margin-left': '0px', 'margin-right': '0px', 'vertical-align': 'baseline' });
+
+    const frame = hoverFrame(img);
+
+    expect(frame.classList.contains('image-resize-container-block')).toBe(false);
+    expect(frame.style.verticalAlign).toBe('baseline');
+  });
+
+  it('13.33.4 An aligned image, or one in an aligned embed, is left to the alignment\'s rules', () => {
+    const { img, embed } = setupViewWithImage();
+    setComputed(img, { display: 'block', float: 'none', 'margin-left': 'auto', 'margin-right': 'auto' });
+    embed.classList.add('image-converter-aligned', 'image-position-center', 'image-no-wrap');
+
+    const frame = hoverFrame(img);
+
+    expect(frame.classList.contains('image-resize-container-block')).toBe(false);
+    expect(frame.classList.contains('image-resize-container-auto-left')).toBe(false);
+  });
+
+  it('13.33.5 A floated image keeps the inline frame', () => {
+    const { img } = setupViewWithImage();
+    setComputed(img, { display: 'block', float: 'left', 'margin-left': '0px', 'margin-right': 'auto' });
+
+    const frame = hoverFrame(img);
+
+    expect(frame.classList.contains('image-resize-container-block')).toBe(false);
+  });
+
+  it('13.33.6 The frame\'s classes go with it, and the image keeps none of them', () => {
+    const { img } = setupViewWithImage();
+    setComputed(img, { display: 'block', float: 'none', 'margin-left': 'auto', 'margin-right': 'auto' });
+
+    hoverFrame(img);
+    (resizer as any).cleanupHandles();
+
+    expect((img as any).matchParent('.image-resize-container')).toBeNull();
+    expect(img.className).not.toMatch(/image-resize-container/);
   });
 });

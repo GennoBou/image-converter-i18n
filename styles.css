@@ -2341,10 +2341,15 @@ button.image-converter-encoder-detected:hover,
 /* CROP */
 .crop-tool-modal .modal {
 	position: fixed;
-	/* Centred; Crop.ts sets the width and height */
+	display: flex;
+	flex-direction: column;
+	/* Centred, and the same size for every image: the largest dialog Obsidian
+	   allows. The image is scaled to fit inside it */
 	top: 50%;
 	left: 50%;
 	transform: translate(-50%, -50%);
+	width: var(--dialog-max-width, 80vw);
+	height: var(--dialog-max-height, 85vh);
 	border-radius: var(--radius-m);
 	padding: 0;
 	overflow: hidden;
@@ -2354,9 +2359,15 @@ button.image-converter-encoder-detected:hover,
 	/* margin-top: auto; */
 }
 
+.crop-tool-modal .modal > .modal-content {
+	flex: 1;
+	min-height: 0;
+	overflow: hidden;
+}
+
 .crop-tool-modal .crop-modal-wrapper {
-	display: flex;
-	flex-direction: column;
+	display: grid;
+	grid-template-rows: auto minmax(0, 1fr) auto;
 	height: 100%;
 	background-color: var(--background-primary);
 	border-radius: var(--radius-m);
@@ -2377,7 +2388,11 @@ button.image-converter-encoder-detected:hover,
 	position: relative;
 	width: 100%;
 	height: 100%;
-	/* overflow: hidden; Contain the overlay */
+	display: grid;
+	grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+	place-items: center;
+	/* For the cqw and cqh below */
+	container-type: size;
 }
 
 .crop-tool-modal .crop-original-image {
@@ -2385,7 +2400,18 @@ button.image-converter-encoder-detected:hover,
 	max-height: 100%;
 	object-fit: contain;
 	display: block;
-	margin: auto;
+}
+
+/* Turned a quarter, the image shows as tall as it is wide: its width must fit
+   the crop area's height, and its height the area's width */
+.crop-tool-modal .crop-original-image.is-quarter-turned {
+	max-width: 100cqh;
+	max-height: 100cqw;
+}
+
+/* For a moment, while the crop dialog measures where the image is laid out */
+.crop-tool-modal .crop-original-image.is-measured {
+	transform: none !important;
 }
 
 /* Remove the separate overlay div since we're using box-shadow */
@@ -2400,6 +2426,11 @@ button.image-converter-encoder-detected:hover,
 	pointer-events: auto;
 	cursor: move;
 	z-index: 2;
+}
+
+/* Untouched, the selection is the whole image: a drag inside it draws a new one */
+.crop-tool-modal .selection-area.is-whole-image {
+	cursor: crosshair;
 }
 
 .crop-tool-modal .resize-handle {
@@ -2577,11 +2608,6 @@ button.image-converter-encoder-detected:hover,
 	justify-content: flex-end;
 	gap: var(--size-2-3);
 	background-color: var(--background-secondary);
-	position: absolute;
-	bottom: 0;
-	left: 0;
-	right: 0;
-	z-index: 3;
 }
 
 .crop-tool-modal .crop-modal-buttons button {
@@ -2611,8 +2637,16 @@ button.image-converter-encoder-detected:hover,
 	background-color: var(--interactive-accent-hover);
 }
 
+/* Save is off while a save is under way */
+.crop-tool-modal .crop-modal-buttons button:first-child:disabled,
+.crop-tool-modal .crop-modal-buttons button:first-child:disabled:hover {
+	opacity: 0.5;
+	cursor: progress;
+	background-color: var(--interactive-accent);
+}
+
 .crop-tool-modal .crop-modal-content {
-	flex: 1;
+	min-height: 0;
 	overflow: hidden;
 	position: relative;
 	padding: 16px;
@@ -2717,10 +2751,30 @@ button.image-converter-encoder-detected:hover,
 	background: var(--background-modifier-hover);
 }
 
+/* In perspective mode the turn, flip, rotation and zoom controls do nothing: dimmed, they do not move */
+.crop-tool-modal .transform-button:disabled,
+.crop-tool-modal .control-group:has(.slider:disabled) {
+	opacity: 0.4;
+	cursor: not-allowed;
+}
+
+.crop-tool-modal .transform-button:disabled:hover {
+	background: var(--background-secondary);
+}
+
+.crop-tool-modal .slider:disabled::-webkit-slider-thumb {
+	cursor: not-allowed;
+}
+
+.crop-tool-modal .slider:disabled::-moz-range-thumb {
+	cursor: not-allowed;
+}
+
 /* Rotate / Zoom slider */
 .crop-tool-modal .image-controls {
 	display: flex;
-	gap: 20px;
+	flex-wrap: wrap;
+	gap: 6px 20px;
 	padding: 6px 0px;
 	border-bottom: 1px solid var(--background-modifier-border);
 }
@@ -2729,7 +2783,8 @@ button.image-converter-encoder-detected:hover,
 	display: flex;
 	align-items: center;
 	gap: 8px;
-	flex: 1;
+	flex: 1 1 160px;
+	min-width: 0;
 }
 
 .crop-tool-modal .control-label {
@@ -2739,6 +2794,7 @@ button.image-converter-encoder-detected:hover,
 
 .crop-tool-modal .slider {
 	flex: 1;
+	min-width: 0;
 	height: 6px;
 	appearance: none;
 	-webkit-appearance: none;
@@ -2774,11 +2830,12 @@ button.image-converter-encoder-detected:hover,
 
 /* Mobile-specific styles */
 @media screen and (max-width: 768px) {
+	/* The whole window, but for a margin */
 	.crop-tool-modal .modal {
-		width: calc(100% - var(--size-4-4));
-		height: calc(100% - var(--size-4-4));
-		max-height: 90vh;
-		margin: var(--size-4-2);
+		width: calc(100vw - var(--size-4-4));
+		height: calc(100vh - var(--size-4-4));
+		max-width: none;
+		max-height: none;
 	}
 
 	.crop-tool-modal .crop-modal-header {
@@ -2823,6 +2880,24 @@ button.image-converter-encoder-detected:hover,
 	margin: 0px;
 	vertical-align: bottom;
 	max-width: fit-content;
+}
+
+/* Around an image with no alignment that the theme makes a block: a block too, as wide as the image,
+   with the image's auto side margins (ImageResizer.themePlacement). Blue Topaz centres such an image in
+   a callout, a table, an embedded note or Reading view with margin: auto, which came to 0 in the inline
+   block above, so the image jumped to the start of its line on hover. (0,2,0) and (0,3,0), over the
+   rule above; before the map view's display: none (0,2,0), which comes later */
+.image-resize-container.image-resize-container-block {
+	display: flow-root;
+	width: fit-content;
+}
+
+.image-resize-container.image-resize-container-block.image-resize-container-auto-left {
+	margin-left: auto;
+}
+
+.image-resize-container.image-resize-container-block.image-resize-container-auto-right {
+	margin-right: auto;
 }
 
 .image-resize-container::before {
@@ -3270,34 +3345,36 @@ button.image-converter-encoder-detected:hover,
 }
 
 /* ===== An image without an embed (an external image in Reading view) ===== */
-/* :not(.image-embed img) leaves out images inside an embed, which the embed lays out.
+/* :not(.image-embed img, ...) leaves out images inside an embed, which the embed lays out, and an HTML
+   <img> tag in Live Preview, which its .cm-html-embed lays out (below). :where() keeps the second at
+   the first's (0,1,1).
    The tab's [data-type="markdown"] makes these rules (0,9,2) and (0,8,2): themes center bare images
    with selectors as strong as (0,7,2) (Blue Topaz: margin-left and margin-right auto), which made a
    right-aligned image centred and left a wrapped one without its gap */
 
 /* Left alignment WITH wrapping */
-.workspace-leaf-content[data-type="markdown"] :is(.markdown-reading-view .markdown-preview-view, .markdown-source-view.mod-cm6 .cm-content) img.image-converter-aligned.image-wrap.image-position-left:not(.image-embed img) {
+.workspace-leaf-content[data-type="markdown"] :is(.markdown-reading-view .markdown-preview-view, .markdown-source-view.mod-cm6 .cm-content) img.image-converter-aligned.image-wrap.image-position-left:not(.image-embed img, :where(.cm-html-embed) > img:only-child) {
 	float: left;
 	margin: 0 2em 1em 0;
 	clear: left;
 }
 
 /* Right alignment WITH wrapping */
-.workspace-leaf-content[data-type="markdown"] :is(.markdown-reading-view .markdown-preview-view, .markdown-source-view.mod-cm6 .cm-content) img.image-converter-aligned.image-wrap.image-position-right:not(.image-embed img) {
+.workspace-leaf-content[data-type="markdown"] :is(.markdown-reading-view .markdown-preview-view, .markdown-source-view.mod-cm6 .cm-content) img.image-converter-aligned.image-wrap.image-position-right:not(.image-embed img, :where(.cm-html-embed) > img:only-child) {
 	float: right;
 	margin: 0 0 1em 2em;
 	clear: right;
 }
 
 /* Left and right alignment WITHOUT wrapping */
-.workspace-leaf-content[data-type="markdown"] :is(.markdown-reading-view .markdown-preview-view, .markdown-source-view.mod-cm6 .cm-content) img.image-converter-aligned.image-no-wrap.image-position-left:not(.image-embed img) {
+.workspace-leaf-content[data-type="markdown"] :is(.markdown-reading-view .markdown-preview-view, .markdown-source-view.mod-cm6 .cm-content) img.image-converter-aligned.image-no-wrap.image-position-left:not(.image-embed img, :where(.cm-html-embed) > img:only-child) {
 	display: block;
 	margin: 0 auto 0 0;
 	clear: both;
 	float: none;
 }
 
-.workspace-leaf-content[data-type="markdown"] :is(.markdown-reading-view .markdown-preview-view, .markdown-source-view.mod-cm6 .cm-content) img.image-converter-aligned.image-no-wrap.image-position-right:not(.image-embed img) {
+.workspace-leaf-content[data-type="markdown"] :is(.markdown-reading-view .markdown-preview-view, .markdown-source-view.mod-cm6 .cm-content) img.image-converter-aligned.image-no-wrap.image-position-right:not(.image-embed img, :where(.cm-html-embed) > img:only-child) {
 	display: block;
 	margin: 0 0 0 auto;
 	clear: both;
@@ -3305,17 +3382,117 @@ button.image-converter-encoder-detected:hover,
 }
 
 /* Center alignment (always no wrap) */
-.workspace-leaf-content[data-type="markdown"] :is(.markdown-reading-view .markdown-preview-view, .markdown-source-view.mod-cm6 .cm-content) img.image-converter-aligned.image-position-center:not(.image-embed img) {
+.workspace-leaf-content[data-type="markdown"] :is(.markdown-reading-view .markdown-preview-view, .markdown-source-view.mod-cm6 .cm-content) img.image-converter-aligned.image-position-center:not(.image-embed img, :where(.cm-html-embed) > img:only-child) {
 	display: block;
 	margin: 0 auto;
 	clear: both;
 	float: none;
 }
 
+/* Live Preview draws an HTML <img> tag alone in a span.cm-html-embed: the span takes the image's place
+   and gaps, as an embed does, and the image fills it. Blue Topaz gives every image there
+   margin: auto !important (body:not(.obsidian-default-image) .markdown-source-view.mod-cm6 img), which
+   centred a left or right aligned tag and took a wrapped one's gap. The span is as wide as the image,
+   so those auto margins come to 0, and its own margins and float place it. While hovered, the image
+   is in the resizer's frame, which the frame's rules below place the same way */
+.workspace-leaf-content[data-type="markdown"] .markdown-source-view.mod-cm6 .cm-content .cm-html-embed:has(> img.image-converter-aligned:is(.image-wrap, .image-no-wrap):only-child) {
+	display: block;
+	width: fit-content;
+	float: none;
+	clear: both;
+}
+
+.workspace-leaf-content[data-type="markdown"] .markdown-source-view.mod-cm6 .cm-content .cm-html-embed:has(> img.image-converter-aligned.image-wrap.image-position-left:only-child) {
+	float: left;
+	margin: 0 2em 1em 0;
+	clear: left;
+}
+
+.workspace-leaf-content[data-type="markdown"] .markdown-source-view.mod-cm6 .cm-content .cm-html-embed:has(> img.image-converter-aligned.image-wrap.image-position-right:only-child) {
+	float: right;
+	margin: 0 0 1em 2em;
+	clear: right;
+}
+
+.workspace-leaf-content[data-type="markdown"] .markdown-source-view.mod-cm6 .cm-content .cm-html-embed:has(> img.image-converter-aligned.image-no-wrap.image-position-left:only-child) {
+	margin: 0 auto 0 0;
+}
+
+.workspace-leaf-content[data-type="markdown"] .markdown-source-view.mod-cm6 .cm-content .cm-html-embed:has(> img.image-converter-aligned.image-no-wrap.image-position-right:only-child) {
+	margin: 0 0 0 auto;
+}
+
+.workspace-leaf-content[data-type="markdown"] .markdown-source-view.mod-cm6 .cm-content .cm-html-embed:has(> img.image-converter-aligned.image-position-center:only-child) {
+	margin: 0 auto;
+}
+
+.workspace-leaf-content[data-type="markdown"] .markdown-source-view.mod-cm6 .cm-content .cm-html-embed > img.image-converter-aligned:is(.image-wrap, .image-no-wrap):only-child {
+	display: block;
+	float: none;
+	clear: none;
+	margin: 0;
+}
+
 /* In a list item or quote, below any wrapped image still beside it, as an embed is. (0,9,3), over
    the rules above (0,9,2) */
 .workspace-leaf-content[data-type="markdown"] .markdown-reading-view .markdown-preview-view.markdown-rendered :is(li, blockquote) img.image-converter-aligned.image-wrap:is(.image-position-left, .image-position-right):not(.image-embed img) {
 	clear: both;
+}
+
+/* ===== The resizer's frame around a hovered image without an embed ===== */
+/* Hovering an image puts it in the resizer's frame (.image-resize-container), an inline block that
+   takes the image's alignment classes. In an embed the embed places the frame (see above). Without
+   one, as for an HTML <img> tag in Live Preview (a .cm-html-embed), nothing did: the frame sat at the
+   start of the line, so a centred or right-aligned image jumped to the left, and, an inline block
+   where the image was a block, the image and the lines after it moved up. The frame now takes the
+   place the image had, and the image fills it. (0,10,0) and more, over the frame's own rule.
+   The frame's font-size is 0, for an inline image's line: here the image is a block, and the
+   frame takes the text's size back, so the 2em and 1em gaps are the image's, not 0 */
+.workspace-leaf-content[data-type="markdown"] :is(.markdown-reading-view .markdown-preview-view, .markdown-source-view.mod-cm6 .cm-content) .image-resize-container.image-converter-aligned:is(.image-wrap, .image-no-wrap):not(.image-embed .image-resize-container) {
+	display: block;
+	width: fit-content;
+	float: none;
+	clear: both;
+	font-size: inherit;
+}
+
+.workspace-leaf-content[data-type="markdown"] :is(.markdown-reading-view .markdown-preview-view, .markdown-source-view.mod-cm6 .cm-content) .image-resize-container.image-converter-aligned.image-position-center:is(.image-wrap, .image-no-wrap):not(.image-embed .image-resize-container) {
+	margin: 0 auto;
+}
+
+.workspace-leaf-content[data-type="markdown"] :is(.markdown-reading-view .markdown-preview-view, .markdown-source-view.mod-cm6 .cm-content) .image-resize-container.image-converter-aligned.image-no-wrap.image-position-left:not(.image-embed .image-resize-container) {
+	margin: 0 auto 0 0;
+}
+
+.workspace-leaf-content[data-type="markdown"] :is(.markdown-reading-view .markdown-preview-view, .markdown-source-view.mod-cm6 .cm-content) .image-resize-container.image-converter-aligned.image-no-wrap.image-position-right:not(.image-embed .image-resize-container) {
+	margin: 0 0 0 auto;
+}
+
+.workspace-leaf-content[data-type="markdown"] :is(.markdown-reading-view .markdown-preview-view, .markdown-source-view.mod-cm6 .cm-content) .image-resize-container.image-converter-aligned.image-wrap.image-position-left:not(.image-embed .image-resize-container) {
+	float: left;
+	margin: 0 2em 1em 0;
+	clear: left;
+}
+
+.workspace-leaf-content[data-type="markdown"] :is(.markdown-reading-view .markdown-preview-view, .markdown-source-view.mod-cm6 .cm-content) .image-resize-container.image-converter-aligned.image-wrap.image-position-right:not(.image-embed .image-resize-container) {
+	float: right;
+	margin: 0 0 1em 2em;
+	clear: right;
+}
+
+/* In a list item or quote, below any wrapped image still beside it, as the image is when not hovered (see
+   "In a list item or quote" above). Clearing only its own side, the frame jumped up beside an image wrapped on
+   the other side, out from under the mouse. (0,11,1), over the two rules above (0,11,0) */
+.workspace-leaf-content[data-type="markdown"] .markdown-reading-view .markdown-preview-view.markdown-rendered :is(li, blockquote) .image-resize-container.image-converter-aligned.image-wrap:is(.image-position-left, .image-position-right):not(.image-embed .image-resize-container) {
+	clear: both;
+}
+
+/* The image inside the frame: the frame has its place and gaps */
+.workspace-leaf-content[data-type="markdown"] :is(.markdown-reading-view .markdown-preview-view, .markdown-source-view.mod-cm6 .cm-content) .image-resize-container.image-converter-aligned:is(.image-wrap, .image-no-wrap):not(.image-embed .image-resize-container) > img.image-converter-aligned:not(.image-embed img) {
+	display: block;
+	float: none;
+	clear: none;
+	margin: 0;
 }
 
 /* ===== An aligned image without a width shows at its own size ===== */
@@ -3387,25 +3564,32 @@ button.image-converter-encoder-detected:hover,
 	text-align: center;
 }
 
-.image-convert-modal .modal-subtitle {
-	font-size: 0.9em;
-	color: #666;
-}
-
-.image-convert-modal .modal-header {
+/* The top of the batch windows: the title, what the window works on, and under them the warning.
+   Their classes are the plugin's own: Obsidian styles its own .modal-header, and on phones lays it
+   out as a row, which put these side by side in narrow columns (#564) */
+.image-convert-modal .image-converter-batch-header {
 	text-align: center;
-	margin-bottom: 1rem;
+	margin-bottom: 0.5rem;
 }
 
-.image-convert-modal .modal-subtitle {
-	margin-top: -18px;
+.image-convert-modal .image-converter-batch-title {
+	margin-bottom: 0;
 }
 
-.image-convert-modal .modal-warning {
-	margin-top: -10px;
+.image-convert-modal .image-converter-batch-subtitle {
+	margin: 0.25em 0 0;
+	font-size: 0.9em;
+	color: var(--text-muted);
+	/* A long note or folder name with no spaces wraps, rather than widening the window */
+	overflow-wrap: anywhere;
+}
+
+.image-convert-modal .image-converter-batch-warning {
+	margin: 0 0 var(--p-spacing, 1rem);
 	padding: 20px;
 	border-radius: 10px;
 	background-color: var(--background-secondary);
+	text-align: center;
 }
 
 .image-convert-modal .settings-container {
@@ -3822,6 +4006,16 @@ button.image-converter-encoder-detected:hover,
 
 .image-converter-grid-component {
 	min-height: 32px;
+}
+
+/* The image is saved without conversion: its format and quality do not apply. Dimmed as one, since
+   Obsidian dims a disabled dropdown and slider only a little, and the slider's value not at all. */
+.image-converter-conversion-off {
+	opacity: 0.4;
+}
+
+.image-converter-conversion-off :disabled {
+	opacity: 1;
 }
 
 /* Dropdown and slider styling for grid components - ensure proper alignment */

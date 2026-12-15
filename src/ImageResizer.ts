@@ -6,6 +6,7 @@ import { hasUnescapedPipe } from './utils/markdownPipes';
 import { findMarkdownImageLinks } from './utils/markdownImageLinks';
 import { transactionWithoutScrolling } from './utils/editorWithoutScrolling';
 import { isNoteImage } from './utils/noteImage';
+import { findHtmlImageTags, htmlImageTagSize, htmlTagShowsImage, setHtmlImageTagSize } from './utils/htmlImageTag';
 
 type ResizeCursor = 'nwse-resize' | 'nesw-resize' | 'ns-resize' | 'ew-resize' | 'default';
 
@@ -1038,6 +1039,36 @@ export class ImageResizer extends Component {
     }
 
     /**
+     * How the theme places an image that has no alignment, so the resize frame can take that place and
+     * the image fill the frame. An aligned image's frame is placed by the alignment's rules (styles.css),
+     * and a floated one's by the frame's own.
+     * - A block: which of its side margins are auto. Blue Topaz makes every image in Live Preview a block
+     *   with auto margins, which centres one that Obsidian puts in no .image-wrapper: in callouts, tables
+     *   and embedded notes, and in Reading view. The frame, an inline block only as wide as the image,
+     *   brought those margins to 0, so the image jumped to the start of its line on hover.
+     * - Inline: its vertical-align. A bare <img>, such as an HTML <img> tag, sits on the text's baseline,
+     *   with room for descenders below it, and the frame sat at the bottom of the line, which left that
+     *   room out, so the lines after it moved up. An image in an embed has vertical-align: bottom, as the
+     *   frame does.
+     * computedStyleMap() gives a margin as written, auto, where getComputedStyle() gives the pixels it came to.
+     */
+    private static themePlacement(image: HTMLImageElement): { block: boolean; autoLeft: boolean; autoRight: boolean; verticalAlign: string } | null {
+        if (image.closest(".image-converter-aligned")) return null;
+        if (typeof image.computedStyleMap !== "function") return null;
+        const styles = image.computedStyleMap();
+        if ((styles.get("float")?.toString() ?? "none") !== "none") return null;
+        const display = styles.get("display")?.toString() ?? "";
+        if (!display || display === "none" || display === "contents") return null;
+        const block = !display.startsWith("inline");
+        return {
+            block,
+            autoLeft: block && styles.get("margin-left")?.toString() === "auto",
+            autoRight: block && styles.get("margin-right")?.toString() === "auto",
+            verticalAlign: block ? "" : (styles.get("vertical-align")?.toString() ?? ""),
+        };
+    }
+
+    /**
      * Creates resize handles for internal images and attaches them to the image.
      *
      * @param image - The HTMLImageElement for which to create handles.
@@ -1048,7 +1079,16 @@ export class ImageResizer extends Component {
 
         const parent = image.parentElement;
         if (!parent) return;
+        // Read before the frame is added: the theme's rules for the image can change once it has a sibling
+        const placement = ImageResizer.themePlacement(image);
         const container = parent.createDiv({ cls: "image-resize-container" });
+        if (placement?.block) {
+            container.addClass("image-resize-container-block");
+            container.toggleClass("image-resize-container-auto-left", placement.autoLeft);
+            container.toggleClass("image-resize-container-auto-right", placement.autoRight);
+        } else if (placement?.verticalAlign && placement.verticalAlign !== "bottom") {
+            container.setCssStyles({ verticalAlign: placement.verticalAlign });
+        }
 
         // Check for and apply existing alignment classes
         const alignmentClasses = [
@@ -1796,8 +1836,33 @@ export class ImageResizer extends Component {
         let cursorPosition: EditorPosition | null = null; // Initialize cursor position
         const cursorLocation = this.plugin.settings.resizeCursorLocation;
 
+        // Replaces the link or tag at startCh to endCh with text, and puts the cursor where the setting says
+        const addChange = (line: number, startCh: number, endCh: number, text: string) => {
+            changes.push({ from: { line, ch: startCh }, to: { line, ch: endCh }, text });
+            if (cursorLocation === "front") {
+                cursorPosition = { line, ch: startCh };
+            } else if (cursorLocation === "back") {
+                cursorPosition = { line, ch: startCh + text.length };
+            } else if (cursorLocation === "below") {
+                // Below the link, and below the callout it is in
+                const endLine = this.getEndOfCallout(editor, this.getEndLineOfLink(editor, line, startCh, endCh));
+                cursorPosition = { line: endLine + 1, ch: 0 };
+            }
+        };
+
+        // An <img> tag gets the size drawn: its width, and its height when it gives one or the image is
+        // drawn in another shape than its file's, which its width alone would not keep (#402)
+        const naturalHeight = image.naturalWidth > 0 ? (resolvedWidth * image.naturalHeight) / image.naturalWidth : null;
+        const reshaped = naturalHeight !== null && Math.abs(resolvedHeight - naturalHeight) > 1;
 
         this.forEachLineOutsideFrontmatter(editor, (lineContent, line, lineContext) => {
+            for (const tag of findHtmlImageTags(lineContent)) {
+                if (!htmlTagShowsImage(tag.src, imageName)) continue;
+                const height = reshaped || htmlImageTagSize(tag.fullMatch).height !== null ? resolvedHeight : null;
+                const updatedTag = setHtmlImageTagSize(tag.fullMatch, resolvedWidth, height);
+                if (updatedTag !== tag.fullMatch) addChange(line, tag.index, tag.index + tag.fullMatch.length, updatedTag);
+            }
+
             const matches = this.findAllMatches(lineContent, lineContext.isTableRow).filter(match => {
                 const matchFilename = this.isBase64Image(match.path) ? match.path : this.getFilenameFromPath(match.path);
                 return matchFilename === normalizedTargetName;
@@ -1868,22 +1933,7 @@ export class ImageResizer extends Component {
                 }
 
                 if (updatedContent) {
-                    const startCh = match.index;
-                    const endCh = startCh + match.fullMatch.length;
-                    changes.push({ from: { line, ch: startCh }, to: { line, ch: endCh }, text: updatedContent });
-
-                    // Determine cursor position based on settings
-                    let endLine = line; // Initialize endLine with the current line
-                    if (cursorLocation === "front") {
-                        cursorPosition = { line, ch: startCh };
-                    } else if (cursorLocation === "back") {
-                        cursorPosition = { line, ch: startCh + updatedContent.length };
-                    } else if (cursorLocation === "below") {
-                        endLine = this.getEndLineOfLink(editor, line, startCh, endCh);
-                        // NEW: Check for callout and adjust endLine
-                        endLine = this.getEndOfCallout(editor, endLine);
-                        cursorPosition = { line: endLine + 1, ch: 0 };
-                    }
+                    addChange(line, match.index, match.index + match.fullMatch.length, updatedContent);
                 }
             });
         });
