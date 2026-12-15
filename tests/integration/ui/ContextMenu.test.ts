@@ -27,7 +27,9 @@ vi.mock('../../../src/ProcessSingleImageModal.ts', () => ({
 vi.mock('../../../src/ImageAnnotation', () => ({
   ImageAnnotationModal: vi.fn(function windowMock() { return { open: vi.fn() }; })
 }));
-vi.mock('../../../src/Crop', () => ({
+// The menu asks the real cropSaveFormat which images Crop/rotate/flip can save
+vi.mock('../../../src/Crop', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../src/Crop')>()),
   Crop: vi.fn(function windowMock() { return { open: vi.fn() }; })
 }));
 
@@ -245,6 +247,35 @@ const ctx = new contextMenuCls(app as any, plugin, { getImagePath: () => null } 
         (ctx as any).onunload?.();
       }
     });
+
+    it('shows for an HTML <img> tag, which Live Preview draws in a span.cm-html-embed (#402)', () => {
+      const showSpy = vi.spyOn((Menu as any).prototype, 'showAtMouseEvent');
+      showSpy.mockClear();
+      (app.workspace.getActiveViewOfType as any) = vi.fn(() => ({ getViewType: () => 'markdown' }));
+      plugin.supportedImageFormats = { isExcalidrawImage: () => false } as any;
+      document.body.innerHTML = '';
+      const view = document.createElement('div');
+      view.className = 'markdown-source-view';
+      const content = view.createDiv({ cls: 'cm-content' });
+      const line = content.createDiv({ cls: 'cm-line' });
+      const html = line.createSpan({ cls: 'cm-html-embed' });
+      const tag = document.createElement('img');
+      tag.src = 'data:image/png;base64,iVBORw0KGgo=';
+      html.appendChild(tag);
+      document.body.appendChild(view);
+
+      const ctx = new contextMenuCls(app as any, plugin, {} as any, {} as any);
+      try {
+        const opened = tag.dispatchEvent(new MouseEvent('contextmenu', { button: 2, bubbles: true, cancelable: true }));
+
+        // The plugin takes the right-click and opens its image menu, not Obsidian's editor menu
+        expect(opened).toBe(false);
+        expect(showSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        (ctx as any).onunload?.();
+        showSpy.mockRestore();
+      }
+    });
   });
 
   describe('14.3/14.4 Actions', () => {
@@ -336,6 +367,90 @@ expect(modalSpy).toHaveBeenCalled();
 
       expect(opened).toEqual([]);
       expect(noticeMessages).toContain('Unable to find "pic.png" in the vault');
+    });
+  });
+
+  // Save wrote PNG under the image's own name for a format a canvas cannot write: an SVG no
+  // longer opened, a GIF lost its animation, and an AVIF became a much larger PNG.
+  describe('Crop/rotate/flip is offered only for images it can save in their own format', () => {
+    const wasMobile = Platform.isMobile;
+    afterEach(() => { Platform.isMobile = wasMobile; });
+
+    /** Right-clicks the vault image at this path, picks every item, and tells what Crop/rotate/flip did. */
+    async function rightClick(path: string, settings: Record<string, unknown> = {}) {
+      const img = setupImg();
+      img.src = makeObsidianAppResourcePath(path);
+      const note = fakeTFile({ path: 'notes/n1.md', name: 'n1.md', extension: 'md' });
+      (app.workspace.getActiveViewOfType as any) = vi.fn(() => ({ getViewType: () => 'markdown', file: note, containerEl: document.body }));
+      const name = path.split('/').pop()!;
+      ((app.vault as any).getFiles as any).mockReturnValue([fakeTFile({ path, name, extension: name.split('.').pop() })]);
+      (app.vault as any).getResourcePath = vi.fn((f: any) => makeObsidianAppResourcePath(f.path));
+      Object.assign(plugin.settings, settings);
+      const mod = await import('../../../src/Crop');
+      const opened = vi.spyOn(mod as any, 'Crop');
+      opened.mockClear();
+      noticeMessages.length = 0;
+      const shown = vi.spyOn(Menu.prototype, 'showAtMouseEvent');
+      const ctx = new contextMenuCls(app as any, plugin, { getImagePath: () => null } as any, {} as any);
+      img.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+      (ctx as any).onunload?.();
+      const menu = shown.mock.contexts[0] as unknown as Menu;
+      shown.mockRestore();
+      return {
+        offered: (menu as any).items.some((item: any) => item.title === 'Crop/rotate/flip'),
+        opened: opened.mock.calls as unknown[][],
+        notices: [...noticeMessages],
+      };
+    }
+
+    it.each(['pic.svg', 'pic.gif', 'pic.bmp', 'pic.tiff'])('Given %s, When right-clicked, Then the menu has no Crop/rotate/flip', async (name) => {
+      const { offered, opened } = await rightClick(`imgs/${name}`);
+
+      expect(offered).toBe(false);
+      expect(opened).toEqual([]);
+    });
+
+    it.each(['pic.png', 'pic.jpg', 'pic.JPEG', 'pic.webp'])('Given %s, When Crop/rotate/flip is chosen, Then it opens', async (name) => {
+      const { offered, opened } = await rightClick(`imgs/${name}`);
+
+      expect(offered).toBe(true);
+      expect(opened.map((args) => (args[1] as any).path)).toEqual([`imgs/${name}`]);
+    });
+
+    it('Given an AVIF image and no FFmpeg path, When Crop/rotate/flip is chosen, Then it does not open, and a notice says to set FFmpeg first', async () => {
+      const { offered, opened, notices } = await rightClick('imgs/pic.avif', { ffmpegExecutablePath: '' });
+
+      expect(offered).toBe(true);
+      expect(opened).toEqual([]);
+      expect(notices.some((notice) => notice.includes('saves AVIF images with FFmpeg'))).toBe(true);
+    });
+
+    it('Given an AVIF image and FFmpeg set in Convert/compress, When the dialog saves it, Then it is encoded with that FFmpeg and its AVIF settings', async () => {
+      const processImage = vi.fn(async () => new ArrayBuffer(4));
+      plugin.imageProcessor = { processImage };
+
+      const { opened } = await rightClick('imgs/pic.avif', {
+        ffmpegExecutablePath: '',
+        ffmpegCrf: 23,
+        singleImageModalSettings: { ffmpegExecutablePath: '/usr/bin/ffmpeg', ffmpegCrf: 30, ffmpegPreset: 'slow' },
+      });
+      expect(opened).toHaveLength(1);
+      const png = new Blob([new Uint8Array([1])], { type: 'image/png' });
+      await (opened[0][3] as any).encodeAvif(png);
+
+      const [file, format, , , resizeMode, , , , , , preset] = (processImage.mock.calls[0] as unknown[]);
+      expect((file as File).type).toBe('image/png');
+      expect(format).toBe('AVIF');
+      expect(resizeMode).toBe('None');
+      expect(preset).toMatchObject({ outputFormat: 'AVIF', ffmpegExecutablePath: '/usr/bin/ffmpeg', ffmpegCrf: 30, ffmpegPreset: 'slow' });
+    });
+
+    it('Given an AVIF image on mobile, which has no FFmpeg, When right-clicked, Then the menu has no Crop/rotate/flip', async () => {
+      Platform.isMobile = true;
+
+      const { offered } = await rightClick('imgs/pic.avif', { ffmpegExecutablePath: '/usr/bin/ffmpeg' });
+
+      expect(offered).toBe(false);
     });
   });
 
@@ -1144,6 +1259,105 @@ describe('14.18 The caption and size fields change only the right-clicked image\
     expect(saved).toBe('Top\r\n![[a.webp|Ship|250x233]] ![[b.webp|Flying Spaghetti|250x233]]\r\n');
     expect(editor.cm.dispatch).not.toHaveBeenCalled();
     (ctx as any).onunload?.();
+  });
+});
+
+describe('14.18b The size field changes an image\'s HTML <img> tags, and a data: URL\'s links (#402)', () => {
+  let app: any;
+  let plugin: any;
+  let contextMenuCls: any;
+  const note = fakeTFile({ path: 'n1.md', name: 'n1.md', extension: 'md' });
+  const DATA = 'data:image/png;base64,iVBORw0KGgo=';
+
+  beforeEach(async () => {
+    contextMenuCls = (await import('../../../src/ContextMenu')).ContextMenu;
+    const vault = fakeVault({ files: [note] });
+    app = fakeApp({ vault });
+    const manifest = fakePluginManifest({ id: 'image-converter', name: 'Image Converter' });
+    plugin = new ImageConverterPlugin(app as any, manifest as any);
+    plugin.manifest = manifest as any;
+    plugin.settings = { enableContextMenu: true, isImageAlignmentEnabled: false, enableImageCaptions: true } as any;
+    plugin.supportedImageFormats = { isExcalidrawImage: () => false } as any;
+  });
+
+  // The menu for an image drawn with src, which is a vault file at imagePath or none, in a note holding text
+  function menuFor(src: string, imagePath: string | null, text: string, mode: 'source' | 'preview' = 'source') {
+    const ctx = new contextMenuCls(app as any, plugin, { getImagePath: () => imagePath } as any, {} as any);
+    const editor = makeEditor(text);
+    app.workspace.getActiveViewOfType = () => ({ editor, getMode: () => mode, file: note });
+    app.workspace.getActiveFile = () => note;
+    const img = document.createElement('img');
+    img.setAttribute('src', src);
+    return { ctx, editor, img };
+  }
+  const input = (value: string) => Object.assign(document.createElement('input'), { value });
+  const confirm = (ctx: any, img: HTMLImageElement, caption: string | null, width: string, height: string) =>
+    ctx.handleDimensionsAndCaptionUpdate({ hide: vi.fn() }, caption === null ? null : input(caption), input(width), input(height), img);
+
+  it('14.18b.1 shows the size an <img> tag gives, and no caption field: a tag takes no caption', async () => {
+    const { ctx, img } = menuFor(DATA, null, `Text\n<img src="${DATA}" width=280 height="210">\n`);
+
+    expect(await ctx.loadCurrentDimensions(img, note)).toEqual({ width: '280', height: '210' });
+    expect(await ctx.loadCurrentCaption(img, note)).toBeNull();
+    ctx.onunload?.();
+  });
+
+  it('14.18b.2 writes the size typed into the tag, taking off a height left empty, and leaves other tags alone', async () => {
+    const other = '<img src="data:image/png;base64,OTHER" width="90">';
+    const { ctx, editor, img } = menuFor(DATA, null, `Text\nBefore <img src="${DATA}" width=280 height="210" alt="x"> ${other} after\n`);
+
+    await confirm(ctx, img, 'A caption', '300', '');
+
+    expect(editor.text()).toBe(`Text\nBefore <img src="${DATA}" width=300 alt="x"> ${other} after\n`);
+    ctx.onunload?.();
+  });
+
+  it('14.18b.3 writes into the style when the style gives the width', async () => {
+    const { ctx, editor, img } = menuFor('https://x.test/a.png', null, '<img style="border: 1px solid; width: 260px" src="https://x.test/a.png">');
+
+    await confirm(ctx, img, null, '220', '165');
+
+    expect(editor.text()).toBe('<img height="165" style="border: 1px solid; width: 220px" src="https://x.test/a.png">');
+    ctx.onunload?.();
+  });
+
+  it('14.18b.4 an image with a link and a tag: the link takes the caption and size, the tag the size', async () => {
+    const { ctx, editor, img } = menuFor('app://abc/vault/pic.png?1', 'pic.png', '![[pic.png|Old|200]]\n<img src="pic.png">');
+
+    expect(await ctx.loadCurrentCaption(img, note)).toBe('Old');
+    // Two matches: the menu asks before it changes both, as for two links
+    const matches = [...(await ctx.findLinksToImage(editor, img)), ...ctx.findTagsOfImage(editor, img)];
+    expect(matches.map((found: any) => found.fullMatch)).toEqual(['![[pic.png|Old|200]]', '<img src="pic.png">']);
+    await ctx.applyLinkUpdates(editor, matches, 'New', '250', '');
+
+    expect(editor.text()).toBe('![[pic.png|New|250]]\n<img width="250" src="pic.png">');
+    ctx.onunload?.();
+  });
+
+  it('14.18b.5 a Markdown image with a data: URL, as Zotero\'s notes have them: its caption and size are read and changed', async () => {
+    const { ctx, editor, img } = menuFor(DATA, null, `![Old|200](${DATA})\n![](data:image/png;base64,OTHER)`);
+
+    expect(await ctx.loadCurrentCaption(img, note)).toBe('Old');
+    expect(await ctx.loadCurrentDimensions(img, note)).toEqual({ width: '200', height: '' });
+    await confirm(ctx, img, 'Zotero figure', '260', '');
+
+    expect(editor.text()).toBe(`![Zotero figure|260](${DATA})\n![](data:image/png;base64,OTHER)`);
+    ctx.onunload?.();
+  });
+
+  it('14.18b.6 in Reading view, the tag\'s new size goes to the file', async () => {
+    const { ctx, editor, img } = menuFor(DATA, null, `Top\n<img src="${DATA}">\n`, 'preview');
+    let saved = '';
+    app.vault.process = vi.fn(async (_file: unknown, change: (data: string) => string) => {
+      saved = change(`Top\n<img src="${DATA}">\n`);
+      return saved;
+    });
+
+    await confirm(ctx, img, null, '210', '');
+
+    expect(saved).toBe(`Top\n<img width="210" src="${DATA}">\n`);
+    expect(editor.cm.dispatch).not.toHaveBeenCalled();
+    ctx.onunload?.();
   });
 });
 

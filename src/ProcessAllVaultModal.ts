@@ -9,6 +9,7 @@ import ImageConverterPlugin from "./main";
 import { BatchImageProcessor } from "./BatchImageProcessor";
 import { t } from "./i18n";
 import { renderBatchRevertToOriginalSettings } from "./utils/revertToOriginalSettings";
+import { renderBatchWindowHeader } from "./utils/batchWindowHeader";
 
 export class ProcessAllVaultModal extends Modal {
     private enlargeReduceSettings: Setting | null = null;
@@ -23,11 +24,12 @@ export class ProcessAllVaultModal extends Modal {
         private batchImageProcessor: BatchImageProcessor
     ) {
         super(app);
-        this.modalEl.addClass("image-convert-modal");
     }
 
     onOpen() {
         const { contentEl } = this;
+        // On the content, as in the note and folder windows: on the window itself, its rules styled Obsidian's frame
+        contentEl.addClass("image-convert-modal");
         this.createUI(contentEl);
     }
 
@@ -45,8 +47,11 @@ export class ProcessAllVaultModal extends Modal {
     // --- UI Creation Methods ---
 
     private createUI(contentEl: HTMLElement) {
-        this.createHeader(contentEl);
-        this.createWarningMessage(contentEl);
+        renderBatchWindowHeader(contentEl, {
+            title: t("Convert, compress and resize all images"),
+            subtitle: t("In the vault"),
+            warning: t("⚠️ This will modify all images in the vault. Please ensure you have backups."),
+        });
 
         const settingsContainer = contentEl.createDiv({
             cls: "settings-container",
@@ -70,24 +75,6 @@ export class ProcessAllVaultModal extends Modal {
         renderBatchRevertToOriginalSettings(settingsContainer.createDiv({ cls: "revert-container" }), this.plugin, "vault");
 
         this.createProcessButton(settingsContainer);
-    }
-
-    private createHeader(contentEl: HTMLElement) {
-        const headerContainer = contentEl.createDiv({ cls: "modal-header" });
-        headerContainer.createEl("h2", {
-            text: t("Convert, compress and resize all images"),
-        });
-        headerContainer.createEl("h6", {
-            text: t("In the vault"),
-            cls: "modal-subtitle",
-        });
-    }
-
-    private createWarningMessage(contentEl: HTMLElement) {
-        contentEl.createEl("p", {
-            cls: "modal-warning",
-            text: t("⚠️ This will modify all images in the vault. Please ensure you have backups."),
-        });
     }
 
     private createGeneralSettings(contentEl: HTMLElement) {
