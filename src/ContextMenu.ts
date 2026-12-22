@@ -22,10 +22,11 @@ import { FolderAndFilenameManagement, hasCounter } from "./FolderAndFilenameMana
 import { ConfirmDialog } from "./settings/modals/ConfirmDialog";
 import { VariableProcessor, VariableContext } from "./VariableProcessor";
 import { ImageAnnotationModal } from "./ImageAnnotation";
-import { Crop } from "./Crop";
+import { Crop, cropSaveFormat } from "./Crop";
 import { ProcessSingleImageModal } from "./ProcessSingleImageModal";
 import { getVaultConfigBoolean } from "./utils/vaultConfig";
 import { isNoteImage } from "./utils/noteImage";
+import { findHtmlImageTags, htmlImageTagSize, htmlTagShowsImage, setHtmlImageTagSize } from "./utils/htmlImageTag";
 import { pngToDataUrl, shownImageToPng } from "./utils/clipboardImage";
 
 import { escapeUnescapedPipes, hasUnescapedPipe, splitOnUnescapedPipes } from "./utils/markdownPipes";
@@ -44,6 +45,8 @@ interface ImageMatch {
 	fullMatch: string;
 	/** Where fullMatch starts in line: another image's link may share the line */
 	index: number;
+	/** An HTML <img> tag, which takes a size and no caption, not a link */
+	tag?: boolean;
 }
 
 /** A line of the note to change: what it holds, and what it is to hold, or null to take it out */
@@ -51,6 +54,12 @@ interface LineChange {
 	lineNumber: number;
 	before: string;
 	after: string | null;
+}
+
+/** Where the panel's name and folder fields put the image. The name is without its extension. */
+interface ImagePlace {
+	name: string;
+	folder: string;
 }
 
 
@@ -543,10 +552,11 @@ export class ContextMenu extends Component {
 		return "";
 	}
 
+	/** The caption the image's first link gives, or null when only HTML <img> tags show it, which take none */
 	private async loadCurrentCaption(
 		img: HTMLImageElement,
 		activeFile: TFile
-	): Promise<string> {
+	): Promise<string | null> {
 		try {
 			const activeView =
 				this.app.workspace.getActiveViewOfType(MarkdownView);
@@ -559,7 +569,7 @@ export class ContextMenu extends Component {
 				const inTable = this.isTableRow(firstMatch.line);
 				return this.getCaptionFromFullMatch(firstMatch.fullMatch, inTable);
 			}
-			return "";
+			return this.findTagsOfImage(activeView.editor, img).length > 0 ? null : "";
 		} catch (error) {
 			console.error("Error loading caption:", error);
 			return "";
@@ -576,6 +586,13 @@ export class ContextMenu extends Component {
 			if (!activeView) return { width: "", height: "" };
 
 			const matches = await this.findLinksToImage(activeView.editor, img);
+
+			// An image only HTML <img> tags show: the size its first tag gives
+			const [firstTag] = matches.length === 0 ? this.findTagsOfImage(activeView.editor, img) : [];
+			if (firstTag) {
+				const { width, height } = htmlImageTagSize(firstTag.fullMatch);
+				return { width: width === null ? "" : `${width}`, height: height === null ? "" : `${height}` };
+			}
 
 			if (matches && matches.length > 0) {
 				const [firstMatch] = matches;
@@ -689,6 +706,19 @@ export class ContextMenu extends Component {
 		return `${line.slice(0, index)}${updatedLink}${line.slice(index + fullMatch.length)}`;
 	}
 
+	/**
+	 * The line with the matched HTML <img> tag given exactly the size typed: a width or height left empty
+	 * is taken off it, as from a link. A tag takes no caption.
+	 */
+	private updateImageTagWithDimensions(match: ImageMatch, width: string, height: string): string {
+		const { line, fullMatch, index } = match;
+		// The line changed since the tag was found: leave it as it is
+		if (!line.startsWith(fullMatch, index)) return line;
+		const size = (value: string) => (value ? Number(value) : null);
+		const updatedTag = setHtmlImageTagSize(fullMatch, size(width), size(height), { removeMissing: true });
+		return `${line.slice(0, index)}${updatedTag}${line.slice(index + fullMatch.length)}`;
+	}
+
 	/** One image link, wiki or Markdown, with the new caption and size */
 	private rewriteImageLink(
 		link: string,
@@ -776,7 +806,9 @@ export class ContextMenu extends Component {
 			const before = editor.getLine(lineNumber);
 			let after = before;
 			for (const match of [...lineMatches].sort((left, right) => right.index - left.index)) {
-				after = await this.updateImageLinkWithDimensions(editor, { ...match, line: after }, newCaption, width, height);
+				after = match.tag
+					? this.updateImageTagWithDimensions({ ...match, line: after }, width, height)
+					: await this.updateImageLinkWithDimensions(editor, { ...match, line: after }, newCaption, width, height);
 			}
 			if (after !== before) changes.push({ lineNumber, before, after });
 		}
@@ -821,66 +853,74 @@ export class ContextMenu extends Component {
 		}
 	}
 
+	/** Whether the panel's size fields hold a size a link can take. Shows a notice when they do not. */
+	private isSizeValidOrNotice(widthInput: HTMLInputElement, heightInput: HTMLInputElement): boolean {
+		const isValid = [widthInput, heightInput].every((field) => /^\d*$/.test(field.value.trim()));
+		if (!isValid) new Notice(t("Dimensions must be positive numbers"));
+		return isValid;
+	}
+
+	/**
+	 * Gives the image's links in the note the caption and size in the panel's fields. An image with more
+	 * than one is asked about first, and this waits for the answer.
+	 *
+	 * @returns False when the panel is to change nothing more: the question was cancelled, or the links
+	 *          could not be written.
+	 */
 	private async handleDimensionsAndCaptionUpdate(
 		menu: Menu,
 		captionInput: HTMLInputElement | null,
 		widthInput: HTMLInputElement,
 		heightInput: HTMLInputElement,
 		img: HTMLImageElement
-	) {
+	): Promise<boolean> {
 		const newCaption = captionInput ? captionInput.value.trim() : null;
 		const width = widthInput.value.trim();
 		const height = heightInput.value.trim();
 
-		// Validate dimensions
-		if (
-			(width && !/^\d+$/.test(width)) ||
-			(height && !/^\d+$/.test(height))
-		) {
-			new Notice(t("Dimensions must be positive numbers"));
-			return;
-		}
-
 		const activeView = this.app.workspace.getActiveViewOfType(MarkdownView);
-		if (!activeView) return;
+		if (!activeView) return true;
 
 		const { editor } = activeView;
-		const matches = await this.findLinksToImage(editor, img);
+		// The image's links take the caption and the size, and its HTML <img> tags the size (#402)
+		const matches = [...(await this.findLinksToImage(editor, img)), ...this.findTagsOfImage(editor, img)];
 
 		if (matches.length === 0) {
 			new Notice(t("Failed to find image link in the current note."));
-			return;
-		}
-
-		const readingViewFile = activeView.getMode() === "preview" ? this.getFileFromView(activeView) : null;
-		const handleConfirmation = async () => {
-			await this.applyLinkUpdates(editor, matches, newCaption, width, height, readingViewFile);
-			new Notice(
-				newCaption === null
-					? t("Image dimensions updated successfully.")
-					: t("Image caption and dimensions updated successfully.")
-			);
-			this.plugin.captionManager?.refresh();
-		};
-
-		if (matches.length > 1) {
-			new ConfirmDialog(
-				this.app,
-				t("Confirm Updates"),
-				t("Found {count} matching image links. Update all?", { count: matches.length }),
-				t("Update"),
-				() => {
-					handleConfirmation().catch((error: unknown) => {
-						console.error("Failed to update image caption and dimensions:", error);
-						new Notice(t("Failed to update. See console for details."));
-					});
-				}
-			).open();
-		} else {
-			await handleConfirmation();
+			return true;
 		}
 
 		this.hideMenu(menu);
+
+		if (matches.length > 1) {
+			const confirmed = await new Promise<boolean>((resolve) => {
+				new ConfirmDialog(
+					this.app,
+					t("Confirm Updates"),
+					t("Found {count} matching image links. Update all?", { count: matches.length }),
+					t("Update"),
+					() => resolve(true),
+					() => resolve(false)
+				).open();
+			});
+			if (!confirmed) return false;
+		}
+
+		const readingViewFile = activeView.getMode() === "preview" ? this.getFileFromView(activeView) : null;
+		try {
+			await this.applyLinkUpdates(editor, matches, newCaption, width, height, readingViewFile);
+		} catch (error) {
+			console.error("Failed to update image caption and dimensions:", error);
+			new Notice(t("Failed to update. See console for details."));
+			return false;
+		}
+		new Notice(
+			newCaption === null
+				? t("Image dimensions updated successfully.")
+				: t("Image caption and dimensions updated successfully.")
+		);
+		this.plugin.captionManager?.refresh();
+		return true;
 	}
 
 	/*-----------------------------------------------------------------*/
@@ -996,9 +1036,10 @@ export class ContextMenu extends Component {
 				const shouldShowCaptionInput =
 					this.plugin.settings.enableImageCaptions === true;
 				let captionInput: HTMLInputElement | null = null;
+				let captionGroup: HTMLElement | null = null;
 
 				if (shouldShowCaptionInput) {
-					const captionGroup = inputContainer.createDiv({
+					captionGroup = inputContainer.createDiv({
 						cls: "image-converter-contextmenu-input-group",
 					});
 					setIcon(
@@ -1049,11 +1090,17 @@ export class ContextMenu extends Component {
 				heightInput.min = "1";
 				heightInput.placeholder = t("H");
 
+				// What the fields hold once they are filled from the link: the panel writes the caption and
+				// size only when one of them was changed
+				const filled = { caption: "", width: "", height: "" };
+
 				// Load current dimensions
 				this.loadCurrentDimensions(img, activeFile)
 					.then(({ width, height }) => {
 						widthInput.value = width;
 						heightInput.value = height;
+						filled.width = widthInput.value;
+						filled.height = heightInput.value;
 					})
 					.catch((error: unknown) => {
 						console.error("Failed to load dimensions:", error);
@@ -1086,42 +1133,67 @@ export class ContextMenu extends Component {
 					// Load the current caption asynchronously
 					this.loadCurrentCaption(img, activeFile)
 						.then((currentCaption) => {
+							if (currentCaption === null) {
+								// Only HTML <img> tags show the image, and a tag takes no caption (#321): no field for one
+								captionGroup?.remove();
+								captionInput = null;
+								return;
+							}
+							if (!captionInput) return;
 							captionInput.value = currentCaption;
+							filled.caption = captionInput.value;
 							captionInput.placeholder = t("Enter a custom caption");
 						})
 						.catch((error: unknown) => {
 							console.error("Failed to load caption:", error);
-							captionInput.placeholder = t("Enter a custom caption");
+							if (captionInput) captionInput.placeholder = t("Enter a custom caption");
 						});
 				}
 
-				// The tick and Enter apply the panel: rename and move the image when it is a vault file, then
-				// change its link's caption and size, which a web image's link has too. One at a time, so a
-				// second Enter cannot rename the image again while the first is still at work.
+				const isLinkChanged = () =>
+					(captionInput !== null && captionInput.value.trim() !== filled.caption.trim()) ||
+					widthInput.value.trim() !== filled.width ||
+					heightInput.value.trim() !== filled.height;
+
+				// The tick and Enter apply the panel: change the caption and size in the image's link, which a
+				// web image has too, then rename and move the image when it is a vault file. In that order, as
+				// the link is found by the image's path: after a rename the note's editor still holds the
+				// old path, for a moment or, in Reading view, for longer, so the new caption was lost (#407).
+				// Name and size are checked first, so a refused one leaves nothing half done. One at a time,
+				// so a second Enter cannot rename the image again while the first is still at work.
 				let applying = false;
 				const applyPanel = async () => {
 					if (applying) return;
 					applying = true;
 					try {
-						await this.handleRenameAndMove(
-							menu,
-							nameInput,
-							pathInput,
-							img,
-							isImageResolvable,
-							fileNameWithoutExt,
-							fileExtension,
-							obsidianVaultPathForRename,
-							file,
-							activeFile
-						);
-						await this.handleDimensionsAndCaptionUpdate(
-							menu,
-							captionInput,
-							widthInput,
-							heightInput,
-							img
-						);
+						const place = isImageResolvable
+							? await this.typedPlaceOrNotice(nameInput, pathInput, file, activeFile)
+							: null;
+						if (isImageResolvable && !place) return;
+						if (!this.isSizeValidOrNotice(widthInput, heightInput)) return;
+
+						const linkChanged = isLinkChanged();
+						if (linkChanged) {
+							const goOn = await this.handleDimensionsAndCaptionUpdate(
+								menu,
+								captionInput,
+								widthInput,
+								heightInput,
+								img
+							);
+							if (!goOn) return;
+						}
+						if (place && obsidianVaultPathForRename) {
+							await this.handleRenameAndMove(
+								img,
+								place,
+								fileNameWithoutExt,
+								fileExtension,
+								obsidianVaultPathForRename
+							);
+						}
+						// Left open when a web image's link was not found, with what was typed
+						if (place || !linkChanged) this.hideMenu(menu);
 					} finally {
 						applying = false;
 					}
@@ -1177,145 +1249,139 @@ export class ContextMenu extends Component {
 	}
 
 	/**
-	 * Handles the renaming and moving of the image.
-	 * @param menu - The Menu object.
-	 * @param nameInput - The HTMLInputElement for the new name.
-	 * @param pathInput - The HTMLInputElement for the new path.
-	 * @param img - The HTMLImageElement to rename/move.
-	 * @param isImageResolvable - Boolean indicating if the image path can be resolved.
-	 * @param fileNameWithoutExt - The current file name without extension.
-	 * @param fileExtension - The file extension.
-	 * @param obsidianVaultPathForRename - The original path of the image in the Obsidian vault.
+	 * The name and folder in the panel's fields, with their variables worked out. Null, with a notice that
+	 * says why, when an image cannot have them.
 	 */
 	// - `\ / : * ? " < > | [ ] ( )` - INVALID characters
 	// Leading and trailing dots (`.`) are removed.
 	// Leading and trailing spaces are removed.
 	// For more examples check sanitizeFilename inside FolderAndFilenameManagement.ts
-	private readonly handleRenameAndMove = async (
-		menu: Menu,
+	private async typedPlaceOrNotice(
 		nameInput: HTMLInputElement,
 		pathInput: HTMLInputElement,
-		img: HTMLImageElement,
-		isImageResolvable: boolean,
-		fileNameWithoutExt: string,
-		fileExtension: string,
-		obsidianVaultPathForRename: string | undefined,
 		file: TFile | File,
 		activeFile: TFile
-	) => {
-		if (!isImageResolvable) return;
-		let newName = nameInput.value;
-		let newDirectoryPath = pathInput.value;
-
-		// --- Process variables in the input fields ---
+	): Promise<ImagePlace | null> {
 		// The folder first: {counter:N} in the name takes the next number in that folder
 		const variableContext: VariableContext = { file, activeFile };
-		newDirectoryPath = await this.variableProcessor.processTemplate(
-			newDirectoryPath,
-			variableContext
-		);
-		const counter = hasCounter(newName)
-			? await this.folderAndFilenameManagement.nextCounter(newName, variableContext, newDirectoryPath)
+		const folder = await this.variableProcessor.processTemplate(pathInput.value, variableContext);
+		const counter = hasCounter(nameInput.value)
+			? await this.folderAndFilenameManagement.nextCounter(nameInput.value, variableContext, folder)
 			: undefined;
-		newName = await this.variableProcessor.processTemplate(newName, { ...variableContext, counter });
+		const typedName = await this.variableProcessor.processTemplate(nameInput.value, { ...variableContext, counter });
 
-		if (!newName.trim()) {
+		if (!typedName.trim()) {
 			new Notice(t("Please enter a new file name."));
-			return;
+			return null;
 		}
 
-		newName = this.folderAndFilenameManagement.sanitizeFilename(newName);
+		const name = this.folderAndFilenameManagement.sanitizeFilename(typedName);
 
 		// Nothing is left of a name of dots, such as ".", once its leading dots are removed
-		if (!newName.trim() || /^[.]+$/.test(newName.trim())) {
+		if (!name.trim() || /^[.]+$/.test(name.trim())) {
 			new Notice(t("Please enter a valid file name"));
-			return;
+			return null;
 		}
-		if (!newDirectoryPath.trim()) {
+		if (!folder.trim()) {
 			new Notice(t("Please enter a new path."));
-			return;
+			return null;
 		}
+		return { name, folder };
+	}
 
-		if (obsidianVaultPathForRename) {
-			try {
-				// Handle Rename
-				if (newName && newName !== fileNameWithoutExt) {
-					const newPath = normalizePath(
-						joinVaultPath(
-							newDirectoryPath,
-							`${newName}${fileExtension}`
-						)
+	/**
+	 * Saves the note being edited. Live Preview saves two seconds after a change, and a rename changes the
+	 * image's link in the note's file: with a caption not saved yet, Obsidian has two versions of the note
+	 * to merge, and says so. Reading view has nothing to save: changes there go to the file.
+	 */
+	private async saveEditedNote(): Promise<void> {
+		const view = this.app.workspace.getActiveViewOfType(MarkdownView);
+		if (view?.getMode() === "source") await view.save();
+	}
+
+	/**
+	 * Renames and moves the image to the name and folder given, when they are not the ones it has.
+	 * @param img - The HTMLImageElement to rename/move.
+	 * @param place - The image's new name and folder, from typedPlaceOrNotice.
+	 * @param fileNameWithoutExt - The current file name without extension.
+	 * @param fileExtension - The file extension.
+	 * @param oldPath - The image's path in the vault.
+	 */
+	private readonly handleRenameAndMove = async (
+		img: HTMLImageElement,
+		place: ImagePlace,
+		fileNameWithoutExt: string,
+		fileExtension: string,
+		oldPath: string
+	) => {
+		const { name: newName, folder: newDirectoryPath } = place;
+		const newPath = normalizePath(
+			joinVaultPath(newDirectoryPath, `${newName}${fileExtension}`)
+		);
+		if (newPath === oldPath) return;
+
+		try {
+			await this.saveEditedNote();
+
+			// Handle Rename
+			if (newName !== fileNameWithoutExt) {
+				const abstractFile = this.app.vault.getAbstractFileByPath(oldPath);
+				if (abstractFile instanceof TFile) {
+					await this.folderAndFilenameManagement.ensureFolderExists(
+						newDirectoryPath
 					);
-					const abstractFile = this.app.vault.getAbstractFileByPath(
-						obsidianVaultPathForRename
+					await this.app.fileManager.renameFile(
+						abstractFile,
+						newPath
 					);
-					if (abstractFile instanceof TFile) {
-						await this.folderAndFilenameManagement.ensureFolderExists(
-							newDirectoryPath
-						);
-						await this.app.fileManager.renameFile(
+					img.src = this.app.vault.getResourcePath(abstractFile);
+					new Notice(t("Image name updated successfully"));
+				}
+			}
+			// Handle Move
+			const abstractFile = this.app.vault.getAbstractFileByPath(oldPath);
+			if (abstractFile instanceof TFile) {
+				await this.folderAndFilenameManagement.ensureFolderExists(
+					newDirectoryPath
+				);
+
+				if (oldPath.toLowerCase() === newPath.toLowerCase()) {
+					const safeRenameSuccessful =
+						await this.folderAndFilenameManagement.safeRenameFile(
 							abstractFile,
 							newPath
 						);
-						img.src = this.app.vault.getResourcePath(abstractFile);
-						new Notice(t("Image name updated successfully"));
-					}
-				}
-				// Handle Movea
-				const currentNameWithExtension = `${newName}${fileExtension}`;
-				const oldPath = obsidianVaultPathForRename;
-				const newPath = normalizePath(
-					joinVaultPath(newDirectoryPath, currentNameWithExtension)
-				);
-
-				if (newPath !== oldPath) {
-					const abstractFile =
-						this.app.vault.getAbstractFileByPath(oldPath);
-					if (abstractFile instanceof TFile) {
-						await this.folderAndFilenameManagement.ensureFolderExists(
-							newDirectoryPath
+					if (safeRenameSuccessful) {
+						new Notice(
+							t("Image path updated (case-sensitive change).")
 						);
-
-						if (oldPath.toLowerCase() === newPath.toLowerCase()) {
-							const safeRenameSuccessful =
-								await this.folderAndFilenameManagement.safeRenameFile(
-									abstractFile,
-									newPath
-								);
-							if (safeRenameSuccessful) {
-								new Notice(
-									t("Image path updated (case-sensitive change).")
-								);
-							} else {
-								new Notice(
-									t("Image path update failed (case-sensitive change).")
-								);
-							}
-						} else {
-							await this.app.fileManager.renameFile(
-								abstractFile,
-								newPath
-							);
-							new Notice(t("Image path updated successfully"));
-						}
-						img.src = this.app.vault.getResourcePath(abstractFile);
-						const leaf = this.app.workspace.getMostRecentLeaf();
-						if (leaf) {
-							const currentState = leaf.getViewState();
-							await leaf.setViewState({
-								type: "empty",
-								state: {},
-							});
-							await leaf.setViewState(currentState);
-						}
+					} else {
+						new Notice(
+							t("Image path update failed (case-sensitive change).")
+						);
 					}
+				} else {
+					await this.app.fileManager.renameFile(
+						abstractFile,
+						newPath
+					);
+					new Notice(t("Image path updated successfully"));
 				}
-			} catch (error) {
-				console.error("Failed to update image path:", error);
-				new Notice(t("Failed to update image path"));
+				img.src = this.app.vault.getResourcePath(abstractFile);
+				const leaf = this.app.workspace.getMostRecentLeaf();
+				if (leaf) {
+					const currentState = leaf.getViewState();
+					await leaf.setViewState({
+						type: "empty",
+						state: {},
+					});
+					await leaf.setViewState(currentState);
+				}
 			}
+		} catch (error) {
+			console.error("Failed to update image path:", error);
+			new Notice(t("Failed to update image path"));
 		}
-		this.hideMenu(menu);
 	};
 
 	/*-----------------------------------------------------------------*/
@@ -1540,15 +1606,34 @@ export class ContextMenu extends Component {
 	}
 
 	/**
-	 * The links in the note to the image the caption and size fields change: a vault image's by its
-	 * path, a web image's by its address. None for an image that is neither, such as a Base64 one.
+	 * The links in the note to the image, which the caption and size fields change, and Cut and "Delete
+	 * image and link" take out: a vault image's by its path, a web image's or a data: URL's by its address
+	 * (#402). None for an image that is neither. Cut and Delete took every web image's link for a web image,
+	 * and for an image with no path found, as a vault image was on the mobile apps.
 	 */
 	private async findLinksToImage(editor: Editor, img: HTMLImageElement): Promise<ImageMatch[]> {
 		const imagePath = this.getImagePathSafe(img);
 		if (imagePath) return this.findImageMatches(editor, imagePath, false);
 		const src = img.getAttribute("src") ?? "";
-		if (!/^https?:\/\//i.test(src)) return [];
+		if (!/^(?:https?:\/\/|data:)/i.test(src)) return [];
 		return this.findImageMatches(editor, null, true, src);
+	}
+
+	/**
+	 * The HTML <img> tags in the note that show the image, which the size field changes too: as the
+	 * resizer finds them, by the same data: URL or web address, or the same file name (#402).
+	 */
+	private findTagsOfImage(editor: Editor, img: HTMLImageElement): ImageMatch[] {
+		const src = img.getAttribute("src") ?? "";
+		if (!src) return [];
+		const matches: ImageMatch[] = [];
+		for (let lineNumber = this.findFrontmatterEnd(editor) + 1; lineNumber < editor.lineCount(); lineNumber++) {
+			const line = editor.getLine(lineNumber);
+			for (const tag of findHtmlImageTags(line)) {
+				if (htmlTagShowsImage(tag.src, src)) matches.push({ lineNumber, line, fullMatch: tag.fullMatch, index: tag.index, tag: true });
+			}
+		}
+		return matches;
 	}
 
 	/**
@@ -1574,8 +1659,7 @@ export class ContextMenu extends Component {
 	 * @param editor - The Obsidian Editor instance.
 	 * @param imagePath - The path of the image (for local images) or null (for external images).
 	 * @param isExternal - A flag indicating whether the image is external.
-	 * @param webAddress - For an external image, the address its links must give. Without it, every web
-	 *          image link matches (Cut and Delete image and link find web images this way).
+	 * @param webAddress - For an external image, the address its links must give.
 	 * @returns An array of objects, each containing the line number, line content, and full match
 	 *          for each matching image link found. Returns an empty array if no matches are found.
 	 */
@@ -1674,8 +1758,12 @@ export class ContextMenu extends Component {
 					isExternal &&
 					(linkPath.startsWith("http://") ||
 						linkPath.startsWith("https://")) &&
-					(webAddress === undefined || this.isSameWebAddress(linkPath, webAddress))
+					webAddress !== undefined &&
+					this.isSameWebAddress(linkPath, webAddress)
 				) {
+					addMatch(i, line, fullMatch, index);
+				} else if (isExternal && webAddress?.startsWith("data:") && linkPath === webAddress) {
+					// A data: URL's link, such as Zotero's notes have (#402), by the same URL
 					addMatch(i, line, fullMatch, index);
 				}
 			}
@@ -1849,19 +1937,7 @@ export class ContextMenu extends Component {
 				return;
 			}
 
-			const imagePath =
-				src.startsWith("http://") || src.startsWith("https://")
-					? null
-					: this.folderAndFilenameManagement.getImagePath(img);
-
-			const isExternal = !imagePath;
-
-			// Use the modified findImageMatches
-			const matches = await this.findImageMatches(
-				editor,
-				imagePath,
-				isExternal
-			);
+			const matches = await this.findLinksToImage(editor, img);
 
 			if (matches.length === 0) {
 				new Notice(t("Failed to find image link in the current note."));
@@ -2042,6 +2118,12 @@ export class ContextMenu extends Component {
 	 * @param img - The HTMLImageElement that was right-clicked.
 	 */
 	addCropRotateFlipMenuItem(menu: Menu, img: HTMLImageElement) {
+		// Not for an image it cannot save in its own format, such as an SVG or a GIF, nor for an
+		// AVIF image on mobile, which has no FFmpeg
+		const format = cropSaveFormat(this.addressExtension(img));
+		if (!format || (format === "avif" && Platform.isMobile)) {
+			return;
+		}
 		menu.addItem((item) => {
 			item.setTitle(t("Crop/rotate/flip"))
 				.setIcon("scissors")
@@ -2055,11 +2137,67 @@ export class ContextMenu extends Component {
 					}
 
 					const file = this.imageFileOrNotice(img);
-					if (file) {
-						new Crop(this.app, file, this.plugin.settings.metadataMode).open();
+					if (!file) {
+						return;
 					}
+					const fileFormat = cropSaveFormat(file.extension);
+					if (!fileFormat) {
+						new Notice(t("Crop/rotate/flip cannot save .{extension} images", { extension: file.extension }));
+						return;
+					}
+					// Before any work in the dialog that Save could not keep
+					if (fileFormat === "avif" && !this.ffmpegSettings().ffmpegExecutablePath) {
+						new Notice(t("Crop/rotate/flip saves AVIF images with FFmpeg. Set where FFmpeg is first: in Convert/compress, with AVIF chosen, or in an AVIF conversion preset."));
+						return;
+					}
+					new Crop(this.app, file, this.plugin.settings.metadataMode, {
+						encodeAvif: (png) => this.encodeAvif(png),
+					}).open();
 				});
 		});
+	}
+
+	/** The extension of the file an image's address names, lowercase, or "" if it names none. */
+	private addressExtension(img: HTMLImageElement): string {
+		const [address] = (img.currentSrc || img.src).split("?");
+		const name = address.split("/").pop() ?? "";
+		const dotIndex = name.lastIndexOf(".");
+		return dotIndex > -1 ? name.substring(dotIndex + 1).toLowerCase() : "";
+	}
+
+	/** FFmpeg's path and AVIF settings, as the Convert/compress window starts from them. */
+	private ffmpegSettings() {
+		const { settings } = this.plugin;
+		const fromWindow = settings.singleImageModalSettings ?? {};
+		return {
+			ffmpegExecutablePath: fromWindow.ffmpegExecutablePath || settings.ffmpegExecutablePath || "",
+			ffmpegCrf: fromWindow.ffmpegCrf ?? settings.ffmpegCrf ?? 23,
+			ffmpegPreset: fromWindow.ffmpegPreset || settings.ffmpegPreset || "medium",
+			detectedEncoder: fromWindow.detectedEncoder ?? settings.detectedEncoder,
+		};
+	}
+
+	/** Encodes a cropped image, given as a PNG, into AVIF with FFmpeg, as Convert/compress does. */
+	private encodeAvif(png: Blob): Promise<ArrayBuffer> {
+		return this.plugin.imageProcessor.processImage(
+			new File([png], "crop.png", { type: "image/png" }),
+			"AVIF", 1, 1, "None", 0, 0, 0, "Auto", true,
+			{
+				name: "Crop/rotate/flip",
+				outputFormat: "AVIF",
+				quality: 100,
+				colorDepth: 1,
+				resizeMode: "None",
+				desiredWidth: 0,
+				desiredHeight: 0,
+				desiredLongestEdge: 0,
+				enlargeOrReduce: "Auto",
+				allowLargerFiles: true,
+				skipConversionPatterns: "",
+				...this.ffmpegSettings(),
+			},
+			this.plugin.settings
+		);
 	}
 
 	/*-----------------------------------------------------------------*/
@@ -2253,17 +2391,8 @@ export class ContextMenu extends Component {
 				return;
 			}
 
-			const imagePath =
-				src.startsWith("http://") || src.startsWith("https://")
-					? null
-					: this.folderAndFilenameManagement.getImagePath(img);
-
-			const isExternal = !imagePath;
-			const matches = await this.findImageMatches(
-				editor,
-				imagePath,
-				isExternal
-			);
+			const imagePath = this.getImagePathSafe(img);
+			const matches = await this.findLinksToImage(editor, img);
 
 			if (matches.length === 0) {
 				new Notice(t("Failed to find image link in the current note."));

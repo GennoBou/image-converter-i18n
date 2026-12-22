@@ -17,6 +17,7 @@ import {
     reasonToKeepOriginal,
 } from "./utils/keepOriginal";
 import { extensionMatchesFormat, processedImageName } from "./utils/imageExtension";
+import { linkedImageFiles } from "./utils/linkedImageFiles";
 
 /** Represents a node in an Obsidian canvas file. */
 interface CanvasNode {
@@ -342,12 +343,7 @@ export class BatchImageProcessor {
     }
 
     private getLinkedImageFiles(noteFile: TFile): TFile[] {
-        const { resolvedLinks } = this.app.metadataCache;
-        const linksInCurrentNote = resolvedLinks[noteFile.path];
-
-        return Object.keys(linksInCurrentNote)
-            .map(link => this.app.vault.getAbstractFileByPath(link))
-            .filter((file): file is TFile => file instanceof TFile && this.plugin.supportedImageFormats.isSupported(undefined, file.name));
+        return linkedImageFiles(this.app, noteFile, this.plugin.supportedImageFormats);
     }
 
 

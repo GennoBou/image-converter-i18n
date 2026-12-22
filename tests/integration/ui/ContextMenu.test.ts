@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any, @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-return, @typescript-eslint/no-unnecessary-type-assertion */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import ImageConverterPlugin from '../../../src/main';
+import { ConfirmDialog } from '../../../src/settings/modals/ConfirmDialog';
 import { fakeApp, fakeTFile, fakeVault, fakePluginManifest, makeObsidianAppResourcePath } from '../../factories/obsidian';
 import { Component, FileSystemAdapter, Menu, Platform } from 'obsidian';
 import { makePngBytes, makeWebpBytes } from '../../factories/image';
@@ -27,7 +28,9 @@ vi.mock('../../../src/ProcessSingleImageModal.ts', () => ({
 vi.mock('../../../src/ImageAnnotation', () => ({
   ImageAnnotationModal: vi.fn(function windowMock() { return { open: vi.fn() }; })
 }));
-vi.mock('../../../src/Crop', () => ({
+// The menu asks the real cropSaveFormat which images Crop/rotate/flip can save
+vi.mock('../../../src/Crop', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../src/Crop')>()),
   Crop: vi.fn(function windowMock() { return { open: vi.fn() }; })
 }));
 
@@ -245,6 +248,35 @@ const ctx = new contextMenuCls(app as any, plugin, { getImagePath: () => null } 
         (ctx as any).onunload?.();
       }
     });
+
+    it('shows for an HTML <img> tag, which Live Preview draws in a span.cm-html-embed (#402)', () => {
+      const showSpy = vi.spyOn((Menu as any).prototype, 'showAtMouseEvent');
+      showSpy.mockClear();
+      (app.workspace.getActiveViewOfType as any) = vi.fn(() => ({ getViewType: () => 'markdown' }));
+      plugin.supportedImageFormats = { isExcalidrawImage: () => false } as any;
+      document.body.innerHTML = '';
+      const view = document.createElement('div');
+      view.className = 'markdown-source-view';
+      const content = view.createDiv({ cls: 'cm-content' });
+      const line = content.createDiv({ cls: 'cm-line' });
+      const html = line.createSpan({ cls: 'cm-html-embed' });
+      const tag = document.createElement('img');
+      tag.src = 'data:image/png;base64,iVBORw0KGgo=';
+      html.appendChild(tag);
+      document.body.appendChild(view);
+
+      const ctx = new contextMenuCls(app as any, plugin, {} as any, {} as any);
+      try {
+        const opened = tag.dispatchEvent(new MouseEvent('contextmenu', { button: 2, bubbles: true, cancelable: true }));
+
+        // The plugin takes the right-click and opens its image menu, not Obsidian's editor menu
+        expect(opened).toBe(false);
+        expect(showSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        (ctx as any).onunload?.();
+        showSpy.mockRestore();
+      }
+    });
   });
 
   describe('14.3/14.4 Actions', () => {
@@ -336,6 +368,90 @@ expect(modalSpy).toHaveBeenCalled();
 
       expect(opened).toEqual([]);
       expect(noticeMessages).toContain('Unable to find "pic.png" in the vault');
+    });
+  });
+
+  // Save wrote PNG under the image's own name for a format a canvas cannot write: an SVG no
+  // longer opened, a GIF lost its animation, and an AVIF became a much larger PNG.
+  describe('Crop/rotate/flip is offered only for images it can save in their own format', () => {
+    const wasMobile = Platform.isMobile;
+    afterEach(() => { Platform.isMobile = wasMobile; });
+
+    /** Right-clicks the vault image at this path, picks every item, and tells what Crop/rotate/flip did. */
+    async function rightClick(path: string, settings: Record<string, unknown> = {}) {
+      const img = setupImg();
+      img.src = makeObsidianAppResourcePath(path);
+      const note = fakeTFile({ path: 'notes/n1.md', name: 'n1.md', extension: 'md' });
+      (app.workspace.getActiveViewOfType as any) = vi.fn(() => ({ getViewType: () => 'markdown', file: note, containerEl: document.body }));
+      const name = path.split('/').pop()!;
+      ((app.vault as any).getFiles as any).mockReturnValue([fakeTFile({ path, name, extension: name.split('.').pop() })]);
+      (app.vault as any).getResourcePath = vi.fn((f: any) => makeObsidianAppResourcePath(f.path));
+      Object.assign(plugin.settings, settings);
+      const mod = await import('../../../src/Crop');
+      const opened = vi.spyOn(mod as any, 'Crop');
+      opened.mockClear();
+      noticeMessages.length = 0;
+      const shown = vi.spyOn(Menu.prototype, 'showAtMouseEvent');
+      const ctx = new contextMenuCls(app as any, plugin, { getImagePath: () => null } as any, {} as any);
+      img.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+      (ctx as any).onunload?.();
+      const menu = shown.mock.contexts[0] as unknown as Menu;
+      shown.mockRestore();
+      return {
+        offered: (menu as any).items.some((item: any) => item.title === 'Crop/rotate/flip'),
+        opened: opened.mock.calls as unknown[][],
+        notices: [...noticeMessages],
+      };
+    }
+
+    it.each(['pic.svg', 'pic.gif', 'pic.bmp', 'pic.tiff'])('Given %s, When right-clicked, Then the menu has no Crop/rotate/flip', async (name) => {
+      const { offered, opened } = await rightClick(`imgs/${name}`);
+
+      expect(offered).toBe(false);
+      expect(opened).toEqual([]);
+    });
+
+    it.each(['pic.png', 'pic.jpg', 'pic.JPEG', 'pic.webp'])('Given %s, When Crop/rotate/flip is chosen, Then it opens', async (name) => {
+      const { offered, opened } = await rightClick(`imgs/${name}`);
+
+      expect(offered).toBe(true);
+      expect(opened.map((args) => (args[1] as any).path)).toEqual([`imgs/${name}`]);
+    });
+
+    it('Given an AVIF image and no FFmpeg path, When Crop/rotate/flip is chosen, Then it does not open, and a notice says to set FFmpeg first', async () => {
+      const { offered, opened, notices } = await rightClick('imgs/pic.avif', { ffmpegExecutablePath: '' });
+
+      expect(offered).toBe(true);
+      expect(opened).toEqual([]);
+      expect(notices.some((notice) => notice.includes('saves AVIF images with FFmpeg'))).toBe(true);
+    });
+
+    it('Given an AVIF image and FFmpeg set in Convert/compress, When the dialog saves it, Then it is encoded with that FFmpeg and its AVIF settings', async () => {
+      const processImage = vi.fn(async () => new ArrayBuffer(4));
+      plugin.imageProcessor = { processImage };
+
+      const { opened } = await rightClick('imgs/pic.avif', {
+        ffmpegExecutablePath: '',
+        ffmpegCrf: 23,
+        singleImageModalSettings: { ffmpegExecutablePath: '/usr/bin/ffmpeg', ffmpegCrf: 30, ffmpegPreset: 'slow' },
+      });
+      expect(opened).toHaveLength(1);
+      const png = new Blob([new Uint8Array([1])], { type: 'image/png' });
+      await (opened[0][3] as any).encodeAvif(png);
+
+      const [file, format, , , resizeMode, , , , , , preset] = (processImage.mock.calls[0] as unknown[]);
+      expect((file as File).type).toBe('image/png');
+      expect(format).toBe('AVIF');
+      expect(resizeMode).toBe('None');
+      expect(preset).toMatchObject({ outputFormat: 'AVIF', ffmpegExecutablePath: '/usr/bin/ffmpeg', ffmpegCrf: 30, ffmpegPreset: 'slow' });
+    });
+
+    it('Given an AVIF image on mobile, which has no FFmpeg, When right-clicked, Then the menu has no Crop/rotate/flip', async () => {
+      Platform.isMobile = true;
+
+      const { offered } = await rightClick('imgs/pic.avif', { ffmpegExecutablePath: '/usr/bin/ffmpeg' });
+
+      expect(offered).toBe(false);
     });
   });
 
@@ -1147,6 +1263,105 @@ describe('14.18 The caption and size fields change only the right-clicked image\
   });
 });
 
+describe('14.18b The size field changes an image\'s HTML <img> tags, and a data: URL\'s links (#402)', () => {
+  let app: any;
+  let plugin: any;
+  let contextMenuCls: any;
+  const note = fakeTFile({ path: 'n1.md', name: 'n1.md', extension: 'md' });
+  const DATA = 'data:image/png;base64,iVBORw0KGgo=';
+
+  beforeEach(async () => {
+    contextMenuCls = (await import('../../../src/ContextMenu')).ContextMenu;
+    const vault = fakeVault({ files: [note] });
+    app = fakeApp({ vault });
+    const manifest = fakePluginManifest({ id: 'image-converter', name: 'Image Converter' });
+    plugin = new ImageConverterPlugin(app as any, manifest as any);
+    plugin.manifest = manifest as any;
+    plugin.settings = { enableContextMenu: true, isImageAlignmentEnabled: false, enableImageCaptions: true } as any;
+    plugin.supportedImageFormats = { isExcalidrawImage: () => false } as any;
+  });
+
+  // The menu for an image drawn with src, which is a vault file at imagePath or none, in a note holding text
+  function menuFor(src: string, imagePath: string | null, text: string, mode: 'source' | 'preview' = 'source') {
+    const ctx = new contextMenuCls(app as any, plugin, { getImagePath: () => imagePath } as any, {} as any);
+    const editor = makeEditor(text);
+    app.workspace.getActiveViewOfType = () => ({ editor, getMode: () => mode, file: note });
+    app.workspace.getActiveFile = () => note;
+    const img = document.createElement('img');
+    img.setAttribute('src', src);
+    return { ctx, editor, img };
+  }
+  const input = (value: string) => Object.assign(document.createElement('input'), { value });
+  const confirm = (ctx: any, img: HTMLImageElement, caption: string | null, width: string, height: string) =>
+    ctx.handleDimensionsAndCaptionUpdate({ hide: vi.fn() }, caption === null ? null : input(caption), input(width), input(height), img);
+
+  it('14.18b.1 shows the size an <img> tag gives, and no caption field: a tag takes no caption', async () => {
+    const { ctx, img } = menuFor(DATA, null, `Text\n<img src="${DATA}" width=280 height="210">\n`);
+
+    expect(await ctx.loadCurrentDimensions(img, note)).toEqual({ width: '280', height: '210' });
+    expect(await ctx.loadCurrentCaption(img, note)).toBeNull();
+    ctx.onunload?.();
+  });
+
+  it('14.18b.2 writes the size typed into the tag, taking off a height left empty, and leaves other tags alone', async () => {
+    const other = '<img src="data:image/png;base64,OTHER" width="90">';
+    const { ctx, editor, img } = menuFor(DATA, null, `Text\nBefore <img src="${DATA}" width=280 height="210" alt="x"> ${other} after\n`);
+
+    await confirm(ctx, img, 'A caption', '300', '');
+
+    expect(editor.text()).toBe(`Text\nBefore <img src="${DATA}" width=300 alt="x"> ${other} after\n`);
+    ctx.onunload?.();
+  });
+
+  it('14.18b.3 writes into the style when the style gives the width', async () => {
+    const { ctx, editor, img } = menuFor('https://x.test/a.png', null, '<img style="border: 1px solid; width: 260px" src="https://x.test/a.png">');
+
+    await confirm(ctx, img, null, '220', '165');
+
+    expect(editor.text()).toBe('<img height="165" style="border: 1px solid; width: 220px" src="https://x.test/a.png">');
+    ctx.onunload?.();
+  });
+
+  it('14.18b.4 an image with a link and a tag: the link takes the caption and size, the tag the size', async () => {
+    const { ctx, editor, img } = menuFor('app://abc/vault/pic.png?1', 'pic.png', '![[pic.png|Old|200]]\n<img src="pic.png">');
+
+    expect(await ctx.loadCurrentCaption(img, note)).toBe('Old');
+    // Two matches: the menu asks before it changes both, as for two links
+    const matches = [...(await ctx.findLinksToImage(editor, img)), ...ctx.findTagsOfImage(editor, img)];
+    expect(matches.map((found: any) => found.fullMatch)).toEqual(['![[pic.png|Old|200]]', '<img src="pic.png">']);
+    await ctx.applyLinkUpdates(editor, matches, 'New', '250', '');
+
+    expect(editor.text()).toBe('![[pic.png|New|250]]\n<img width="250" src="pic.png">');
+    ctx.onunload?.();
+  });
+
+  it('14.18b.5 a Markdown image with a data: URL, as Zotero\'s notes have them: its caption and size are read and changed', async () => {
+    const { ctx, editor, img } = menuFor(DATA, null, `![Old|200](${DATA})\n![](data:image/png;base64,OTHER)`);
+
+    expect(await ctx.loadCurrentCaption(img, note)).toBe('Old');
+    expect(await ctx.loadCurrentDimensions(img, note)).toEqual({ width: '200', height: '' });
+    await confirm(ctx, img, 'Zotero figure', '260', '');
+
+    expect(editor.text()).toBe(`![Zotero figure|260](${DATA})\n![](data:image/png;base64,OTHER)`);
+    ctx.onunload?.();
+  });
+
+  it('14.18b.6 in Reading view, the tag\'s new size goes to the file', async () => {
+    const { ctx, editor, img } = menuFor(DATA, null, `Top\n<img src="${DATA}">\n`, 'preview');
+    let saved = '';
+    app.vault.process = vi.fn(async (_file: unknown, change: (data: string) => string) => {
+      saved = change(`Top\n<img src="${DATA}">\n`);
+      return saved;
+    });
+
+    await confirm(ctx, img, null, '210', '');
+
+    expect(saved).toBe(`Top\n<img width="210" src="${DATA}">\n`);
+    expect(editor.cm.dispatch).not.toHaveBeenCalled();
+    ctx.onunload?.();
+  });
+});
+
 describe('14.19 Cut and Delete image and link take out the right links, and save them in Reading view', () => {
   let app: any;
   let plugin: any;
@@ -1243,6 +1458,90 @@ describe('14.19 Cut and Delete image and link take out the right links, and save
     expect(file.text).toBe('Before after\n');
     expect(writeText).toHaveBeenCalledWith('![[pic.png|300]]');
     expect(editor.cm.dispatch).not.toHaveBeenCalled();
+    (ctx as any).onunload?.();
+  });
+
+  // An image drawn at src, in a note that also shows a web image, with the paths the plugin itself finds
+  const WEB_LINK = '![web](https://example.com/other.png)';
+  async function menuForImageAt(src: string, text: string) {
+    const { FolderAndFilenameManagement } = await import('../../../src/FolderAndFilenameManagement');
+    const { ctx, editor } = menuFor(text);
+    (ctx as any).folderAndFilenameManagement = new FolderAndFilenameManagement(app, plugin.settings, plugin.supportedImageFormats, {} as any);
+    const img = document.createElement('img');
+    img.setAttribute('src', src);
+    return { ctx, editor, event: { target: img } as any };
+  }
+
+  // The mobile apps' addresses gave no path, so the image was taken for a web image: the note's web images
+  // lost their links, a single one without asking, and the vault image and its own link stayed
+  it.each([
+    ['Android', 'http://localhost/_capacitor_file_/storage/emulated/0/Documents/Vault/', ''],
+    ['Android, once a dialog saved over the image', 'http://localhost/_capacitor_file_/storage/emulated/0/Documents/Vault/', '?1797000000000'],
+    ['iOS', 'capacitor://localhost/_capacitor_file_/private/var/mobile/Documents/Vault/', ''],
+  ])('14.19.6 Delete image and link on %s takes out the vault image\'s link, not the web image\'s', async (_app, prefix, query) => {
+    app.vault.adapter.getResourcePath = (path: string) => `${prefix}${encodeURIComponent(path)}${query}`;
+    const { ctx, editor, event } = await menuForImageAt(`${prefix}pic.png${query}`, `Above\n![[pic.png|300]]\nBelow\n${WEB_LINK}\n`);
+
+    await (ctx as any).deleteImageAndLinkFromNote(event);
+
+    expect(editor.text()).toBe(`Above\nBelow\n${WEB_LINK}\n`);
+    expect(app.fileManager.trashFile).toHaveBeenCalledWith(image);
+    (ctx as any).onunload?.();
+  });
+
+  it('14.19.7 Delete and Cut of an image that is neither in the vault nor on the web leave the web image\'s link', async () => {
+    const text = `<img src="missing.png">\n${WEB_LINK}\n`;
+    const { ctx, editor, event } = await menuForImageAt('missing.png', text);
+
+    await (ctx as any).deleteImageAndLinkFromNote(event);
+    await (ctx as any).cutImageAndLinkFromNote(event);
+
+    expect(editor.text()).toBe(text);
+    expect(app.fileManager.trashFile).not.toHaveBeenCalled();
+    (ctx as any).onunload?.();
+  });
+
+  it('14.19.8 Delete image and link on a web image still takes out its link', async () => {
+    const { ctx, editor, event } = await menuForImageAt('https://example.com/other.png', `![[pic.png|300]]\n${WEB_LINK}\nBelow\n`);
+
+    await (ctx as any).deleteImageAndLinkFromNote(event);
+
+    expect(editor.text()).toBe('![[pic.png|300]]\nBelow\n');
+    expect(app.fileManager.trashFile).not.toHaveBeenCalled();
+    (ctx as any).onunload?.();
+  });
+
+  // Every web image's link in the note was taken, whatever its address: one of two could not be deleted
+  it.each([
+    ['another name', 'https://example.com/dog.jpg'],
+    ['the same name on another site', 'https://example.org/cat.png'],
+    ['the same name with another query', 'https://example.com/cat.png?w=2'],
+  ])('14.19.9 Delete and Cut of a web image leave the link of a web image with %s', async (_what, other) => {
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    const text = `![other](${other})\nAbove\n![cat|300](https://example.com/cat.png)\nBelow\n`;
+    for (const action of ['deleteImageAndLinkFromNote', 'cutImageAndLinkFromNote']) {
+      const { ctx, editor, event } = await menuForImageAt('https://example.com/cat.png', text);
+      await (ctx as any)[action](event);
+      expect(editor.text()).toBe(`![other](${other})\nAbove\nBelow\n`);
+      (ctx as any).onunload?.();
+    }
+    expect(writeText).toHaveBeenCalledWith('![cat|300](https://example.com/cat.png)');
+  });
+
+  it.each([
+    ['brackets', 'https://example.com/cat_(1).png', '![](https://example.com/cat_(1).png)'],
+    ['escaped brackets', 'https://example.com/cat_(1).png', '![](https://example.com/cat_\\(1\\).png)'],
+    ['<…>', 'https://example.com/cat.png', '![](<https://example.com/cat.png>)'],
+    ['a title', 'https://example.com/cat.png', '![](https://example.com/cat.png "A cat")'],
+    ['a name the page encodes', 'https://example.com/caf%C3%A9.png', '![](https://example.com/café.png)'],
+    ['a query', 'https://example.com/cat.png?w=1&h=2', '![](https://example.com/cat.png?w=1&h=2)'],
+  ])('14.19.10 Delete finds a web image\'s link with %s', async (_what, src, link) => {
+    const { ctx, editor, event } = await menuForImageAt(src, `Above\n${link}\n${WEB_LINK}\n`);
+
+    await (ctx as any).deleteImageAndLinkFromNote(event);
+
+    expect(editor.text()).toBe(`Above\n${WEB_LINK}\n`);
     (ctx as any).onunload?.();
   });
 });
@@ -1432,6 +1731,206 @@ describe('14.20 Keys in the image tools panel (#346) and web images', () => {
 
     await vi.waitFor(() => expect(noticeMessages).toContain('Failed to find image link in the current note.'));
     expect(editor.text()).toBe(text);
+  });
+});
+
+describe('14.20b A new name together with a new caption or size (#407)', () => {
+  let app: any;
+  let plugin: any;
+  let contextMenuCls: any;
+  let note: any;
+  let image: any;
+  let steps: string[];
+
+  beforeEach(async () => {
+    contextMenuCls = (await import('../../../src/ContextMenu')).ContextMenu;
+    note = fakeTFile({ path: 'n1.md', name: 'n1.md', extension: 'md' });
+    image = fakeTFile({ path: 'imgs/pic.png', name: 'pic.png', basename: 'pic', extension: 'png' });
+    app = fakeApp({ vault: fakeVault({ files: [note, image] }) });
+    const manifest = fakePluginManifest({ id: 'image-converter', name: 'Image Converter' });
+    plugin = new ImageConverterPlugin(app as any, manifest as any);
+    plugin.manifest = manifest as any;
+    plugin.settings = { enableContextMenu: true, isImageAlignmentEnabled: false, enableImageCaptions: true } as any;
+    plugin.supportedImageFormats = { isExcalidrawImage: () => false } as any;
+    Platform.isMobile = false;
+    noticeMessages.length = 0;
+    steps = [];
+  });
+
+  // The panel for imgs/pic.png in a note holding text. As in Obsidian, a rename changes the link in the note's
+  // file, and the open editor still holds the old one when renameFile is done.
+  async function openPanel(text: string, mode: 'source' | 'preview' = 'source') {
+    const editor = makeEditor(text);
+    const disk = { text };
+    const view = {
+      editor,
+      getMode: () => mode,
+      file: note,
+      save: vi.fn(async () => {
+        steps.push('save');
+        disk.text = editor.text();
+      }),
+    };
+    app.workspace.getActiveViewOfType = () => view;
+    app.workspace.getActiveFile = () => note;
+    app.vault.process = vi.fn(async (_file: unknown, change: (data: string) => string) => {
+      steps.push('write');
+      disk.text = change(disk.text);
+      return disk.text;
+    });
+    app.fileManager.renameFile = vi.fn(async (file: any, newPath: string) => {
+      steps.push('rename');
+      disk.text = disk.text.replaceAll(file.name, newPath.split('/').pop() ?? '');
+      file.path = newPath;
+      file.name = newPath.split('/').pop();
+    });
+    const ctx = new contextMenuCls(
+      app as any,
+      plugin,
+      {
+        getImagePath: () => image.path,
+        sanitizeFilename: (name: string) => name.replace(/^[.]+/, ''),
+        ensureFolderExists: async () => undefined,
+      } as any,
+      { processTemplate: async (template: string) => template } as any
+    );
+    const menu = new PanelMenu();
+    ctx.addRenameAndMoveInputs(menu, document.createElement('img'), note);
+    const panel = menu.items[0].dom;
+    const field = (name: string) => panel.querySelector(`#image-converter-${name}-input`) as HTMLInputElement;
+    await vi.waitFor(() => expect(field('caption').placeholder).toBe('Enter a custom caption'));
+    await vi.waitFor(() => expect(field('width').value).not.toBe(''));
+    const tick = () => (panel.querySelector('.image-converter-contextmenu-confirm') as HTMLElement).click();
+    return { editor, disk, menu, field, tick };
+  }
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 10));
+  const NOT_FOUND = 'Failed to find image link in the current note.';
+
+  it('14.20b.1 the link gets the new caption, is saved, and then the image is renamed', async () => {
+    const { disk, menu, field, tick } = await openPanel('Top\n![[pic.png|Old|200]]');
+    field('name').value = 'new';
+    field('caption').value = 'New caption';
+
+    tick();
+
+    await vi.waitFor(() => expect(steps).toEqual(['save', 'rename']));
+    await settle();
+    expect(disk.text).toBe('Top\n![[new.png|New caption|200]]');
+    expect(image.path).toBe('imgs/new.png');
+    expect(noticeMessages).not.toContain(NOT_FOUND);
+    expect(menu.hide).toHaveBeenCalled();
+  });
+
+  it('14.20b.2 in Reading view the caption goes to the note\'s file before the rename, and the editor is not saved over it', async () => {
+    const { disk, field, tick } = await openPanel('Top\n![Old|200](pic.png)', 'preview');
+    field('name').value = 'new';
+    field('caption').value = 'New caption';
+
+    tick();
+
+    await vi.waitFor(() => expect(steps).toEqual(['write', 'rename']));
+    await settle();
+    expect(disk.text).toBe('Top\n![New caption|200](new.png)');
+    expect(noticeMessages).not.toContain(NOT_FOUND);
+  });
+
+  it('14.20b.3 a new name alone leaves the link\'s caption and size alone, and no notice says it was not found', async () => {
+    const { editor, disk, menu, field, tick } = await openPanel('![[pic.png|Old|200]]');
+    field('name').value = 'new';
+
+    tick();
+
+    await vi.waitFor(() => expect(steps).toContain('rename'));
+    await settle();
+    expect(editor.cm.dispatch).not.toHaveBeenCalled();
+    expect(disk.text).toBe('![[new.png|Old|200]]');
+    expect(noticeMessages).toEqual(['Image name updated successfully']);
+    expect(menu.hide).toHaveBeenCalled();
+  });
+
+  it('14.20b.4 with nothing changed the tick closes the menu and changes nothing', async () => {
+    const { editor, menu, tick } = await openPanel('![[pic.png|Old|200]] ![[pic.png|Other|100]]');
+
+    tick();
+
+    await vi.waitFor(() => expect(menu.hide).toHaveBeenCalled());
+    await settle();
+    expect(editor.cm.dispatch).not.toHaveBeenCalled();
+    expect(steps).toEqual([]);
+    expect(noticeMessages).toEqual([]);
+  });
+
+  describe('14.20b.5 an image linked twice is asked about before it is renamed', () => {
+    const text = '![[pic.png|Old|200]] ![[pic.png|Two|100]]';
+    async function ask() {
+      const open = vi.spyOn(ConfirmDialog.prototype, 'open').mockImplementation(() => undefined);
+      const panel = await openPanel(text);
+      panel.field('name').value = 'new';
+      panel.field('caption').value = 'Both';
+      panel.tick();
+      await vi.waitFor(() => expect(open).toHaveBeenCalled());
+      await settle();
+      expect(steps).toEqual([]);
+      const dialog = open.mock.contexts[0] as ConfirmDialog;
+      open.mockRestore();
+      return { ...panel, dialog };
+    }
+
+    it('Update changes both links, then the name', async () => {
+      const { disk, dialog } = await ask();
+
+      dialog.callback();
+
+      await vi.waitFor(() => expect(steps).toEqual(['save', 'rename']));
+      expect(disk.text).toBe('![[new.png|Both|200]] ![[new.png|Both|200]]');
+    });
+
+    it('Cancel changes nothing', async () => {
+      const { editor, dialog } = await ask();
+
+      dialog.onCancel?.();
+      await settle();
+
+      expect(steps).toEqual([]);
+      expect(editor.text()).toBe(text);
+      expect(image.path).toBe('imgs/pic.png');
+    });
+  });
+
+  it.each([
+    ['a size that is no whole number', { width: '1.5' }, 'Dimensions must be positive numbers'],
+    ['a name of dots', { name: '...' }, 'Please enter a valid file name'],
+    ['an empty name', { name: ' ' }, 'Please enter a new file name.'],
+    ['an empty folder', { path: ' ' }, 'Please enter a new path.'],
+  ])('14.20b.6 %s is refused, and nothing changes', async (_what, typed, notice) => {
+    const { editor, menu, field, tick } = await openPanel('![[pic.png|Old|200]]');
+    for (const [name, value] of Object.entries({ name: 'new', caption: 'New caption', ...typed })) field(name).value = value;
+
+    tick();
+
+    await vi.waitFor(() => expect(noticeMessages).toEqual([notice]));
+    await settle();
+    expect(steps).toEqual([]);
+    expect(editor.text()).toBe('![[pic.png|Old|200]]');
+    // still open, to put it right
+    expect(menu.hide).not.toHaveBeenCalled();
+  });
+
+  it('14.20b.7 a caption that cannot be written leaves the image\'s name', async () => {
+    const { menu, field, tick } = await openPanel('![[pic.png|Old|200]]', 'preview');
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    app.vault.process = vi.fn(async () => {
+      throw new Error('disk full');
+    });
+    field('name').value = 'new';
+    field('caption').value = 'New caption';
+
+    tick();
+
+    await vi.waitFor(() => expect(noticeMessages).toEqual(['Failed to update. See console for details.']));
+    await settle();
+    expect(steps).toEqual([]);
+    expect(menu.hide).toHaveBeenCalled();
   });
 });
 

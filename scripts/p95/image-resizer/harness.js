@@ -18,6 +18,13 @@
 //   highlight      a highlight's colour dot (Obsidian 1.14, ==🔴text==) gets no resize handles, stays
 //                  still under the pointer, a click on it opens the colour menu, and a right-click
 //                  Obsidian's menu, not the plugin's image menu (#446)
+//   html           an HTML <img> tag in Live Preview, which Obsidian draws in a span.cm-html-embed, gets
+//                  resize handles, stays still under the pointer, and a right-click opens the plugin's
+//                  image menu (#402)
+//   width          a drag reaches the room the image has in its line after the window or the sidebars
+//                  made the note wider, with CSS that narrows only the text's lines, and in Reading
+//                  view, while Readable line length still stops it at its line; with CSS that sets no
+//                  max-width it stops at the pane's right margin, from where the image starts (#369)
 //   general       no resize frame left in any window, no errors
 //
 // The shape checks send real mouse input through the DevTools protocol, so leave the window alone while
@@ -302,7 +309,7 @@
 		const latency = changed ? round(performance.now() - startedAt) : Number.POSITIVE_INFINITY;
 		doc.dispatchEvent(new win.MouseEvent("mouseup", { button: 0, bubbles: true, cancelable: true, clientX: 70 + trialIndex, clientY: 45, view: win }));
 		await wait(OPTS.openWaitMs);
-		return { started, changed, latency, beforeWidth, afterWidth, maxWidth: resizer.activeImageMaxWidth, editorWidth: resizer.getCachedEditorMaxWidth?.(), offsetWidth: image.offsetWidth, connected: image.isConnected, style: image.getAttribute("style") };
+		return { started, changed, latency, beforeWidth, afterWidth, maxWidth: resizer.activeImageMaxWidth, paneWidth: resizer.getPaneContentWidth?.(image), offsetWidth: image.offsetWidth, connected: image.isConnected, style: image.getAttribute("style") };
 	};
 
 	// ---------- settings
@@ -374,6 +381,35 @@
 			step(count);
 		});
 	const rect = (el) => el.getBoundingClientRect();
+	// Live Preview draws a line the editor scrolls to in passes about 0.1 s apart: a Markdown image as its text
+	// first, then as the image. A count of the nodes a hover adds, started before the last pass, counted that
+	// pass too: html-in-text got 16, 4 of them the Markdown image at the end of its note drawn as an image, in
+	// a window 860px high, and 12 in one 700px high. Waits until nothing was added to or removed from el for
+	// quietMs and 3 frames; false when it was still changing after timeoutMs.
+	async function untilStill(el, quietMs = 150, timeoutMs = 2000) {
+		const view = el.ownerDocument.defaultView || window;
+		let changedAt = performance.now();
+		let stillFrames = 0;
+		const observer = new MutationObserver(() => {
+			changedAt = performance.now();
+			stillFrames = 0;
+		});
+		observer.observe(el, { childList: true, subtree: true });
+		const t0 = performance.now();
+		try {
+			while (performance.now() - t0 < timeoutMs) {
+				// a frame, or 100 ms in a window that draws none, so the wait always ends
+				await new Promise((resolve) => {
+					view.requestAnimationFrame(resolve);
+					setTimeout(resolve, 100);
+				});
+				if (++stillFrames >= 3 && performance.now() - changedAt >= quietMs) return true;
+			}
+			return false;
+		} finally {
+			observer.disconnect();
+		}
+	}
 	// How far a width and height are from a shape (width / height): 0 when they have it, 0.1 when 10% off
 	const shapeOff = (width, height, ratio) => Math.abs(width / height / ratio - 1);
 	// The size of the picture itself, inside the image's border and padding, which a theme may add
@@ -520,9 +556,10 @@
 	}
 	const scrollTop = () => testLeaf.view.editor.cm.scrollDOM.scrollTop;
 	// Real scroll-wheel steps over the image, with the modifier key the setting asks for
-	async function rzWheel(key, steps, up) {
+	// find: how to find the image by its key, for one that is not a vault file
+	async function rzWheel(key, steps, up, find = findImg) {
 		for (let i = 0; i < steps; i++) {
-			const img = findImg(key);
+			const img = find(key);
 			if (!img) return false;
 			const r = rect(img);
 			const x = Math.round(r.left + r.width / 2);
@@ -543,20 +580,20 @@
 	// Hovering can move the page: removing the frame of the image hovered before makes the editor measure
 	// its lines again, and an image above that it had not shown yet takes its height. Then another image is
 	// under the pointer, so aim again, as a person would.
-	async function rzDrag(key, dx) {
+	async function rzDrag(key, dx, find = findImg) {
 		let handle = null;
 		let why = "no image";
 		for (let attempt = 0; attempt < 3 && !handle; attempt++) {
 			await mouseMove(2, 2);
 			await wait(200);
-			const img = findImg(key);
+			const img = find(key);
 			if (!img) return why;
 			const r = rect(img);
 			const hx = Math.round(r.left + r.width / 2);
 			const hy = Math.round(r.top + Math.min(r.height / 2, 60));
 			await mouseMove(hx, hy);
 			await wait(350);
-			handle = findImg(key)?.closest(".image-resize-container")?.querySelector(".image-resize-handle-se") ?? null;
+			handle = find(key)?.closest(".image-resize-container")?.querySelector(".image-resize-handle-se") ?? null;
 			if (!handle) {
 				const framesNow = [...testLeaf.view.containerEl.querySelectorAll(".image-resize-container")].map((f) => srcName(f.querySelector("img")));
 				why = `no handle: under the pointer ${describe(document.elementFromPoint(hx, hy))}, frames on ${framesNow.join(", ") || "none"}, active image ${srcName(plugin().imageResizer?.activeImage)}`;
@@ -978,7 +1015,8 @@
 		const observer = new MutationObserver((records) => {
 			for (const r of records) added += r.addedNodes.length;
 		});
-		const b = rect(dot);
+		if (!(await untilStill(content))) REPORT.notes.push("highlight: the editor was still drawing after 2 s, before the hover");
+		const b = rect(hlDot() || dot);
 		const x = Math.round(b.left + b.width / 2);
 		const y = Math.round(b.top + b.height / 2);
 		await mouseMove(x, y + 120);
@@ -1031,6 +1069,470 @@
 		await mouseMove(2, 2);
 	}
 
+	// ---------- suite: html
+
+	// Live Preview draws an HTML <img> tag in a span.cm-html-embed, not in an .image-embed as it does a
+	// Markdown image. The colour dot's fix (#446) counted only images in an .image-embed, so an <img> tag
+	// got no resize handles and a right-click on it opened Obsidian's text menu, not the plugin's image
+	// menu with Copy as Base64. The plugin's own "Copy as Base64 encoded image" pastes such a tag, and
+	// Zotero's notes have them (#402). Each case is hovered with the real pointer for a second, then
+	// right-clicked.
+	const HTML_NOTE = `${DIR}/Html.md`;
+	// height: the tag gives a height, which a resize keeps in the image's shape (400×300)
+	const HTML_CASES = [
+		{ key: "html-own-line", what: "an <img> tag with a data: URL on a line of its own (#402)", line: (src) => `<img src="${src}" alt="html-own-line"/>` },
+		{ key: "html-in-text", what: "an <img> tag with a data: URL and a width, in a line of text", line: (src) => `Text before <img src="${src}" alt="html-in-text" width="240"> and text after.` },
+		{ key: "html-style", what: "an <img> tag whose style gives its width", line: (src) => `<img alt="html-style" style="border: 2px solid gray; width: 260px" src="${src}">` },
+		{ key: "html-height", what: "an <img> tag with a width and a height", line: (src) => `<img src='${src}' width=280 height=210 alt="html-height">`, height: true },
+	];
+	const htmlImg = (key) => testLeaf?.view?.contentEl?.querySelector(`.cm-content img[alt="${key}"]`) || null;
+	// The <img> tag of a case in the note, and the size it gives: its style's, or its attributes'
+	const htmlTag = (key) => {
+		const line = testLeaf.view.editor.getValue().split("\n").find((l) => l.includes(`alt="${key}"`)) || "";
+		return line.match(/<img\b[^>]*>/gi)?.find((t) => t.includes(`alt="${key}"`)) ?? null;
+	};
+	const htmlAttr = (tag, name) => {
+		const m = new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, "i").exec(tag || "");
+		return m ? (m[1] ?? m[2] ?? m[3]) : null;
+	};
+	const htmlSize = (tag) => {
+		const style = htmlAttr(tag, "style") || "";
+		const fromStyle = (name) => new RegExp(`(?:^|;)\\s*${name}\\s*:\\s*(\\d+)px`, "i").exec(style)?.[1];
+		return {
+			width: Number(fromStyle("width") ?? htmlAttr(tag, "width")) || null,
+			height: Number(fromStyle("height") ?? htmlAttr(tag, "height")) || null,
+			widths: (tag?.match(/\swidth\s*=/gi) || []).length + (style.match(/(?:^|;)\s*width\s*:/gi) || []).length,
+		};
+	};
+
+	async function htmlSuite() {
+		// Captions on, so the menu has its caption field where a link can take a caption
+		await useSettings({ ...SETTINGS, enableContextMenu: true, enableImageCaptions: true });
+		// Each case its own image, all 4:3: a resize changes every link to the image it resizes
+		const dataUrl = async (i) => {
+			const png = new Uint8Array(await drawPng(400 + i * 4, 300 + i * 3));
+			let binary = "";
+			for (const byte of png) binary += String.fromCharCode(byte);
+			return `data:image/png;base64,${btoa(binary)}`;
+		};
+		const lines = [];
+		for (const [i, c] of HTML_CASES.entries()) lines.push(`${c.line(await dataUrl(i))}\n\nText under ${c.key}.`);
+		// A Markdown image with a data: URL, as Zotero's notes have them (#402)
+		const mdData = await dataUrl(HTML_CASES.length);
+		lines.push(`![](${mdData})\n\nText under the Markdown image.`);
+		const text = `The text cursor stays here.\n\n${lines.join("\n\n")}\n\nEnd.\n`;
+		await openTestNote(HTML_NOTE, text);
+		const { editor } = testLeaf.view;
+		editor.setCursor({ line: 0, ch: 0 });
+		const content = testLeaf.view.contentEl.querySelector(".cm-content");
+
+		for (const c of HTML_CASES) {
+			const ctx = { suite: "html", case: c.key, what: c.what };
+			setStatus(`html: ${c.key}`);
+			await mouseMove(2, 2);
+			await wait(100);
+			let img = htmlImg(c.key);
+			if (img) {
+				img.scrollIntoView({ block: "center" });
+				await frames(2);
+				await imageLoaded(img);
+				if (!(await untilStill(content))) REPORT.notes.push(`html: ${c.key}: the editor was still drawing after 2 s, before the hover`);
+				img = htmlImg(c.key);
+			}
+			rec(ctx, "drawn by Obsidian in a span.cm-html-embed", Boolean(img?.closest(".cm-html-embed")), img ? (img.closest(".cm-html-embed") ? "in .cm-html-embed" : img.parentElement?.className || "no parent class") : "not drawn", "in .cm-html-embed");
+			if (!img) continue;
+
+			// The pointer comes onto the image from below the note's text and rests there for a second
+			let added = 0;
+			const observer = new MutationObserver((records) => {
+				for (const r of records) added += r.addedNodes.length;
+			});
+			const b = rect(img);
+			const x = Math.round(b.left + b.width / 2);
+			const y = Math.round(b.top + Math.min(b.height / 2, 60));
+			observer.observe(content, { childList: true, subtree: true });
+			await mouseMove(x, y);
+			const places = new Set();
+			let handles = 0;
+			for (let i = 0; i < 20; i++) {
+				await wait(50);
+				const now = htmlImg(c.key);
+				places.add(now ? `${Math.round(rect(now).left)},${Math.round(rect(now).top)}` : "gone");
+				handles = now?.closest(".image-resize-container")?.querySelectorAll(".image-resize-handle").length ?? 0;
+				// a real pointer resting on the image sends a move now and then
+				await mouseMove(x, y);
+			}
+			observer.disconnect();
+			rec(ctx, "hovered: 8 resize handles", handles === 8, handles, 8);
+			rec(ctx, "hovered: the image stays where it is", places.size === 1 && !places.has("gone"), [...places], "one place");
+			// the frame and its 8 handles, and the image moved into it, and no more: an editor drawing the
+			// image again and again adds hundreds
+			rec(ctx, "hovered: the editor's lines stay as they are (nodes added in a second)", added <= 15, added, "15 or fewer");
+			rec(ctx, "hovered: the note's text is as it was", editor.getValue() === text, editor.getValue() === text ? "unchanged" : "changed", "unchanged");
+
+			// A right-click opens Image Converter's image menu, with Copy as Base64
+			await realClick(htmlImg(c.key) || img, "right");
+			const menu = (await waitFor(() => openMenus().length > 0, 1500, 30)) ? openMenus().pop() : null;
+			const ours = Boolean(menu?.querySelector(".image-converter-contextmenu-info-container"));
+			const titles = menu ? [...menu.querySelectorAll(".menu-item-title")].map((t) => t.textContent) : [];
+			rec(ctx, "right-clicked: Image Converter's image menu opens", ours, !menu ? "no menu" : ours ? "Image Converter's image menu" : titles.slice(0, 6), "Image Converter's image menu");
+			rec(ctx, "right-clicked: the menu has Copy as Base64 encoded image", titles.includes("Copy as Base64 encoded image"), titles.includes("Copy as Base64 encoded image") ? "has it" : "missing", "has it");
+			await closeMenus();
+			rec(ctx, "right-clicked: the note's text is as it was", editor.getValue() === text, editor.getValue() === text ? "unchanged" : "changed", "unchanged");
+		}
+		await mouseMove(2, 2);
+
+		// A real drag of the bottom-right handle, then real scroll-wheel steps: each time the tag holds the
+		// width drawn, once, in its style when the style gives it; a height the tag gives keeps the image's
+		// shape; the tag keeps its address and its other attributes, no other line changes, and Obsidian
+		// draws the image at the tag's new width. Before, the image was drawn at its new size until the note
+		// was opened again, and the note kept the old one.
+		for (const c of HTML_CASES) {
+			const ctx = { suite: "html", case: c.key, what: c.what };
+			for (const [when, act] of [
+				["dragged", () => rzDrag(c.key, -80, htmlImg)],
+				["scrolled", () => rzWheel(c.key, 2, true, htmlImg)],
+			]) {
+				setStatus(`html: ${c.key} ${when}`);
+				const img = htmlImg(c.key);
+				if (img) {
+					img.scrollIntoView({ block: "center" });
+					await frames(2);
+				}
+				const before = editor.getValue().split("\n");
+				const tagBefore = htmlTag(c.key);
+				const done = await act();
+				if (done !== true) {
+					rec(ctx, `${when}: resized`, false, done, "resized");
+					continue;
+				}
+				const tag = htmlTag(c.key);
+				const size = htmlSize(tag);
+				const now = htmlImg(c.key);
+				const drawn = now ? Math.round(rect(now).width) : null;
+				rec(ctx, `${when}: the tag holds the width drawn`, size.width !== null && drawn !== null && Math.abs(size.width - drawn) <= 3, size.width, drawn);
+				rec(ctx, `${when}: the tag holds one width`, size.widths === 1, size.widths, 1);
+				if (c.height) rec(ctx, `${when}: the tag's height keeps the image's shape`, size.width !== null && size.height !== null && Math.abs(size.height - (size.width * 3) / 4) <= 1, size.height, size.width ? Math.round((size.width * 3) / 4) : null);
+				else rec(ctx, `${when}: no height is added to the tag`, size.height === null, size.height, null);
+				const kept = ["src", "alt"].every((name) => htmlAttr(tag, name) === htmlAttr(tagBefore, name));
+				rec(ctx, `${when}: the tag keeps its address and alt`, kept, kept ? "kept" : (tag || "no tag").slice(0, 80), "kept");
+				const styleOther = (t) => (htmlAttr(t, "style") || "").replace(/(?:^|;)\s*(?:width|height)\s*:[^;]*/gi, "").trim();
+				rec(ctx, `${when}: the rest of the tag's style is kept`, styleOther(tag) === styleOther(tagBefore), styleOther(tag), styleOther(tagBefore));
+				const after = editor.getValue().split("\n");
+				const others = after.length === before.length && after.every((l, i) => l === before[i] || l.includes(`alt="${c.key}"`));
+				rec(ctx, `${when}: no other line changes`, others, others ? "unchanged" : `${before.length} → ${after.length} lines`, "unchanged");
+			}
+		}
+		await mouseMove(2, 2);
+
+		// The right-click menu's size field: it shows the size the tag gives, and the size typed goes into
+		// the tag, exactly as typed: a height left empty is taken off. A tag has no caption (#321), so the
+		// menu has no caption field for it. It said "Failed to find image link in the current note." and
+		// changed nothing. Then the same in Reading view, which writes to the file.
+		const MENU_SIZES = { "html-own-line": [240, 180], "html-in-text": [200, null], "html-style": [220, null], "html-height": [300, null] };
+		const fields = (menu) => ({
+			width: menu?.querySelector("#image-converter-width-input"),
+			height: menu?.querySelector("#image-converter-height-input"),
+			caption: menu?.querySelector("#image-converter-caption-input"),
+			confirm: menu?.querySelector(".image-converter-contextmenu-confirm"),
+		});
+		const shown = (el) => Boolean(el && el.isConnected && el.offsetParent !== null);
+		const failedNotices = () => [...document.querySelectorAll(".notice")].map((n) => n.textContent).filter((t) => /failed/i.test(t || ""));
+		const viaMenu = async (ctx, find, key, [width, height], reading) => {
+			const img = find(key);
+			if (!img) return rec(ctx, "drawn", false, "not drawn", "drawn");
+			img.scrollIntoView({ block: "center" });
+			await frames(2);
+			const tagBefore = htmlTag(key);
+			const sizeBefore = htmlSize(tagBefore);
+			const before = editor.getValue().split("\n");
+			const noticesBefore = failedNotices().length;
+			await realClick(find(key) || img, "right");
+			const menu = (await waitFor(() => openMenus().length > 0, 1500, 30)) ? openMenus().pop() : null;
+			const f = fields(menu);
+			if (!f.width || !f.height || !f.confirm) {
+				await closeMenus();
+				return rec(ctx, "the menu has the size field", false, menu ? "no size field" : "no menu", "there");
+			}
+			const want = (n) => (n === null ? "" : `${n}`);
+			const loaded = await waitFor(() => f.width.value === want(sizeBefore.width) && f.height.value === want(sizeBefore.height) && (sizeBefore.width !== null || f.width.value === ""), 2000, 50);
+			await wait(300);
+			rec(ctx, "the size field shows the size the tag gives", Boolean(loaded) && f.width.value === want(sizeBefore.width) && f.height.value === want(sizeBefore.height), `${f.width.value || "-"} × ${f.height.value || "-"}`, `${want(sizeBefore.width) || "-"} × ${want(sizeBefore.height) || "-"}`);
+			rec(ctx, "no caption field: a tag has no caption", !shown(f.caption), shown(f.caption) ? "caption field shown" : "none", "none");
+			f.width.value = want(width);
+			f.height.value = want(height);
+			await realClick(f.confirm);
+			const saved = async () => {
+				const tag = reading ? (await app.vault.read(app.vault.getAbstractFileByPath(HTML_NOTE))).split("\n").find((l) => l.includes(`alt="${key}"`))?.match(/<img\b[^>]*>/gi)?.find((t) => t.includes(`alt="${key}"`)) : htmlTag(key);
+				const size = htmlSize(tag);
+				return size.width === width && size.height === height ? tag : null;
+			};
+			let tag = null;
+			for (let i = 0; i < 40 && !tag; i++) {
+				await wait(75);
+				tag = await saved();
+			}
+			await closeMenus();
+			const got = htmlSize(reading ? (await app.vault.read(app.vault.getAbstractFileByPath(HTML_NOTE))).split("\n").find((l) => l.includes(`alt="${key}"`))?.match(/<img\b[^>]*>/gi)?.find((t) => t.includes(`alt="${key}"`)) : htmlTag(key));
+			rec(ctx, "the tag holds the size typed", Boolean(tag), `${got.width ?? "-"} × ${got.height ?? "-"}`, `${width} × ${height ?? "-"}`);
+			if (tag) {
+				rec(ctx, "the tag holds one width", htmlSize(tag).widths === 1, htmlSize(tag).widths, 1);
+				const kept = ["src", "alt"].every((name) => htmlAttr(tag, name) === htmlAttr(tagBefore, name));
+				rec(ctx, "the tag keeps its address and alt", kept, kept ? "kept" : tag.slice(0, 80), "kept");
+			}
+			const after = (reading ? await app.vault.read(app.vault.getAbstractFileByPath(HTML_NOTE)) : editor.getValue()).split("\n");
+			const others = after.length === before.length && after.every((l, i) => l === before[i] || l.includes(`alt="${key}"`));
+			rec(ctx, "no other line changes", others, others ? "unchanged" : `${before.length} → ${after.length} lines`, "unchanged");
+			const failed = failedNotices().slice(noticesBefore);
+			rec(ctx, "no notice that the link was not found", failed.length === 0, failed.length ? failed : "none", "none");
+		};
+		for (const c of HTML_CASES) {
+			setStatus(`html: ${c.key} menu size`);
+			await viaMenu({ suite: "html", case: c.key, what: `${c.what}: the menu's size field` }, htmlImg, c.key, MENU_SIZES[c.key], false);
+		}
+
+		// The Markdown image with a data: URL: the caption and size typed go into its link
+		{
+			const ctx = { suite: "html", case: "markdown-data", what: "a Markdown image with a data: URL (#402): the menu's caption and size fields" };
+			setStatus("html: markdown-data menu");
+			const mdImg = () => [...(testLeaf.view.contentEl.querySelectorAll(".cm-content img") || [])].find((i) => i.getAttribute("src") === mdData) || null;
+			const mdLine = () => editor.getValue().split("\n").find((l) => l.includes(`](${mdData})`)) ?? null;
+			const img = mdImg();
+			if (!img) rec(ctx, "drawn", false, "not drawn", "drawn");
+			else {
+				img.scrollIntoView({ block: "center" });
+				await frames(2);
+				const noticesBefore = failedNotices().length;
+				await realClick(img, "right");
+				const menu = (await waitFor(() => openMenus().length > 0, 1500, 30)) ? openMenus().pop() : null;
+				const f = fields(menu);
+				rec(ctx, "the menu has the caption field", shown(f.caption), shown(f.caption) ? "shown" : "none", "shown");
+				if (f.width && f.confirm && f.caption) {
+					await waitFor(() => f.caption.placeholder !== "Loading caption...", 2000, 50);
+					f.caption.value = "Zotero figure";
+					f.width.value = "260";
+					f.height.value = "";
+					await realClick(f.confirm);
+					await waitFor(() => mdLine()?.startsWith("![Zotero figure|260]("), 3000, 75);
+				}
+				await closeMenus();
+				const line = mdLine();
+				rec(ctx, "the link holds the caption and size typed", Boolean(line?.startsWith(`![Zotero figure|260](${mdData})`)), (line || "no link").slice(0, 40), "![Zotero figure|260](data:…)");
+				const failed = failedNotices().slice(noticesBefore);
+				rec(ctx, "no notice that the link was not found", failed.length === 0, failed.length ? failed : "none", "none");
+			}
+		}
+
+		// Reading view draws an <img> tag as a bare <img>; the change goes to the file
+		{
+			setStatus("html: reading view menu size");
+			await testLeaf.setViewState({ type: "markdown", state: { file: HTML_NOTE, mode: "preview" }, active: true });
+			await wait(1200);
+			const readingImg = (key) => testLeaf.view.contentEl.querySelector(`.markdown-reading-view img[alt="${key}"], .markdown-preview-view img[alt="${key}"]`);
+			await viaMenu({ suite: "html", case: "html-own-line · Reading view", what: "an <img> tag in Reading view: the menu's size field" }, readingImg, "html-own-line", [210, null], true);
+			await testLeaf.setViewState({ type: "markdown", state: { file: HTML_NOTE, mode: "source", source: false }, active: true });
+			await wait(800);
+		}
+		await mouseMove(2, 2);
+	}
+
+	// ---------- suite: width
+
+	// The widest a resize makes an image is the room the CSS gives it where it is, measured against its pane
+	// each time. It was the width of the note's first line, kept from the first resize until another note or
+	// a layout change: after the window or a sidebar made the note wider, which is neither, the image stopped
+	// at the old width; CSS that let an image's line be wider than the text's stopped it at the text's width;
+	// and in Reading view, which hides the editor, at 800px (#369). Readable line length is off for these
+	// checks, so the line follows the pane, but for one that checks it still stops the image at its line.
+	const WIDTH_NOTE = `${DIR}/Width.md`;
+	const WIDTH_KEY = "w1";
+	const widthText = () => ["Plain first line, with no image.", "", `![[${IMG}/${WIDTH_KEY}.png|300]]`, "", "After.", ""].join("\n");
+	const readingImg = () => testLeaf?.view?.contentEl?.querySelector(`.markdown-reading-view img[src*="/${WIDTH_KEY}.png"]`) ?? null;
+	const firstLineWidth = () => testLeaf?.view?.editor?.cm?.contentDOM?.querySelector(".cm-line")?.clientWidth ?? null;
+	const settle = async () => {
+		await wait(900);
+		await frames(2);
+	};
+	const sidebars = async (open) => {
+		for (const split of [app.workspace.leftSplit, app.workspace.rightSplit]) {
+			if (open) split?.expand();
+			else split?.collapse();
+		}
+		await settle();
+	};
+
+	async function widthSuite() {
+		await useSettings({ ...SETTINGS });
+		await ensureFolder(IMG);
+		await ensureBinary(`${IMG}/${WIDTH_KEY}.png`, await drawPng(2000, 1500));
+		const readableBefore = app.vault.getConfig("readableLineLength");
+		const sidebarsWereCollapsed = [app.workspace.leftSplit?.collapsed, app.workspace.rightSplit?.collapsed];
+		const style = document.createElement("style");
+		const step = async (ctx, fn) => {
+			setStatus(`width · ${ctx.case}`);
+			try {
+				await fn(ctx);
+			} catch (error) {
+				rec(ctx, "no error", false, String(error?.message || error), "no error");
+			}
+		};
+		// The image's line width, once the editor has drawn the image again: a resize rewrites its link, and
+		// the window or a sidebar changing makes the editor measure its lines again
+		const lineWidthNow = async () => {
+			const img = await bringIntoView(WIDTH_KEY);
+			return img ? lineWidth(img) : null;
+		};
+		// A small drag, so a width is measured before the note's width changes
+		const dragSmaller = async (ctx, when) => {
+			if (!(await bringIntoView(WIDTH_KEY))) return rec(ctx, `${when}: drawn`, false, "not drawn", "drawn");
+			const dragged = await rzDrag(WIDTH_KEY, -40);
+			if (dragged !== true) return rec(ctx, `${when}: handle`, false, dragged || "no image", "handle");
+			return lineWidthNow();
+		};
+		// A drag far to the right: the image reaches its line, the room it has, and keeps its shape
+		const dragWide = async (ctx, when) => {
+			if (!(await bringIntoView(WIDTH_KEY))) return rec(ctx, `${when}: drawn`, false, "not drawn", "drawn");
+			const dragged = await rzDrag(WIDTH_KEY, 1500);
+			if (dragged !== true) return rec(ctx, `${when}: handle`, false, dragged || "no image", "handle");
+			const r = rzCheck(ctx, when, WIDTH_KEY, true);
+			const img = findImg(WIDTH_KEY);
+			if (r && img) rec(ctx, `${when}: reaches its line`, r.width >= lineWidth(img) - 2, `${R1(r.width)}px`, `${R1(lineWidth(img))}px`);
+			return r;
+		};
+		try {
+			app.vault.setConfig("readableLineLength", false);
+			await sidebars(false);
+
+			await step({ suite: "width", case: "wider window", what: "a drag in a narrow window, then one after the window is wide again" }, async (ctx) => {
+				await openTestNote(WIDTH_NOTE, widthText());
+				let before = null;
+				await inNarrowWindow(640, async () => {
+					before = await dragSmaller(ctx, "narrow window");
+				});
+				await settle();
+				const after = await lineWidthNow();
+				rec(ctx, "the line got wider", typeof before === "number" && typeof after === "number" && after > before + 50, `${R1(before)} to ${R1(after)}px`, "wider by more than 50px");
+				await dragWide(ctx, "after the window got wider");
+			});
+
+			await step({ suite: "width", case: "sidebars closed", what: "a drag with both sidebars open, then one after they are closed" }, async (ctx) => {
+				await openTestNote(WIDTH_NOTE, widthText());
+				await sidebars(true);
+				let before = null;
+				try {
+					before = await dragSmaller(ctx, "sidebars open");
+				} finally {
+					await sidebars(false);
+				}
+				const after = await lineWidthNow();
+				rec(ctx, "the line got wider", typeof before === "number" && typeof after === "number" && after > before + 50, `${R1(before)} to ${R1(after)}px`, "wider by more than 50px");
+				await dragWide(ctx, "after the sidebars closed");
+			});
+
+			await step({ suite: "width", case: "readable line length", what: "Readable line length on: a drag stops at the line, narrower than the pane" }, async (ctx) => {
+				app.vault.setConfig("readableLineLength", true);
+				try {
+					await openTestNote(WIDTH_NOTE, widthText());
+					await settle();
+					await dragWide(ctx, "Readable line length on");
+				} finally {
+					app.vault.setConfig("readableLineLength", false);
+				}
+			});
+
+			await step({ suite: "width", case: "text lines narrowed", what: "CSS makes text lines 400px wide and leaves the image's line as wide as the note" }, async (ctx) => {
+				style.textContent = ".markdown-source-view.mod-cm6 .cm-line:not(:has(.internal-embed, .image-embed)) { max-width: 400px !important; }";
+				document.head.appendChild(style);
+				try {
+					await openTestNote(WIDTH_NOTE, widthText());
+					const img = await bringIntoView(WIDTH_KEY);
+					if (!img) return rec(ctx, "drawn", false, "not drawn", "drawn");
+					const first = firstLineWidth();
+					rec(ctx, "text lines are narrower than the image's line", first !== null && first < lineWidth(img) - 50, `${first}px and ${R1(lineWidth(img))}px`, "narrower by more than 50px");
+					await dragWide(ctx, "text lines narrowed by CSS");
+				} finally {
+					style.remove();
+				}
+			});
+
+			await step({ suite: "width", case: "no limit", what: "CSS sets no max-width: a drag stops at the pane's right margin, from where the image starts" }, async (ctx) => {
+				style.textContent = ".markdown-source-view.mod-cm6 img { max-width: none !important; }";
+				document.head.appendChild(style);
+				const lineNumbersBefore = app.vault.getConfig("showLineNumber");
+				const listText = () => ["Plain first line, with no image.", "", `- ![[${IMG}/${WIDTH_KEY}.png|300]]`, "", "After.", ""].join("\n");
+				const cases = [
+					{ name: "in Readable line length's column", readable: true, lineNumbers: false, text: widthText },
+					{ name: "in a list item", readable: false, lineNumbers: false, text: listText },
+					{ name: "after the line numbers", readable: false, lineNumbers: true, text: widthText },
+				];
+				try {
+					for (const c of cases) {
+						app.vault.setConfig("readableLineLength", c.readable);
+						app.vault.setConfig("showLineNumber", c.lineNumbers);
+						await openTestNote(WIDTH_NOTE, c.text());
+						await settle();
+						const img = await bringIntoView(WIDTH_KEY);
+						if (!img) {
+							rec(ctx, `${c.name}: drawn`, false, "not drawn", "drawn");
+							continue;
+						}
+						const scroller = testLeaf.view.editor.cm.scrollDOM;
+						const paneLeft = rect(scroller).left + scroller.clientLeft;
+						const marginRight = paneLeft + scroller.clientWidth - parseFloat(getComputedStyle(scroller).paddingRight);
+						const startsAt = R1(rect(img).left - paneLeft);
+						const dragged = await rzDrag(WIDTH_KEY, 1500);
+						if (dragged !== true) {
+							rec(ctx, `${c.name}: handle`, false, dragged || "no image", "handle");
+							continue;
+						}
+						const after = await bringIntoView(WIDTH_KEY);
+						if (!after) {
+							rec(ctx, `${c.name}: drawn after the drag`, false, "not drawn", "drawn");
+							continue;
+						}
+						const r = rect(after);
+						rec(ctx, `${c.name}: stays inside the pane's right margin`, r.right <= marginRight + 1, `right edge ${R1(r.right - marginRight)}px past it, from ${startsAt}px in`, "0px or less");
+						rec(ctx, `${c.name}: reaches the pane's right margin`, r.right >= marginRight - 2, `right edge ${R1(r.right - marginRight)}px past it`, "within 2px of it");
+						const link = rzLink(WIDTH_KEY);
+						rec(ctx, `${c.name}: link width is the width drawn`, Boolean(link) && Math.abs(link.w - r.width) <= 3, link ? link.text : "no size", `${Math.round(r.width)}`);
+					}
+				} finally {
+					style.remove();
+					app.vault.setConfig("readableLineLength", false);
+					app.vault.setConfig("showLineNumber", lineNumbersBefore);
+				}
+			});
+
+			await step({ suite: "width", case: "reading view", what: "a drag in Reading view, where the hidden editor gives no width" }, async (ctx) => {
+				await openTestNote(WIDTH_NOTE, widthText());
+				await testLeaf.setViewState({ type: "markdown", state: { file: WIDTH_NOTE, mode: "preview" }, active: true });
+				await waitFor(() => readingImg(), 3000);
+				await settle();
+				const img = readingImg();
+				if (!img) return rec(ctx, "drawn", false, "not drawn", "drawn");
+				await imageLoaded(img);
+				img.scrollIntoView({ block: "center" });
+				await frames(2);
+				const room = img.closest(".markdown-preview-sizer")?.clientWidth ?? 0;
+				const dragged = await rzDrag(WIDTH_KEY, 1500, () => readingImg());
+				if (dragged !== true) return rec(ctx, "Reading view: handle", false, dragged || "no image", "handle");
+				const r = rect(readingImg());
+				rec(ctx, "Reading view: the line is wider than 800px, so this case tells", room > 800 ? true : null, `${R1(room)}px`, "> 800px");
+				rec(ctx, "Reading view: reaches its line", r.width >= room - 2, `${R1(r.width)}px`, `${R1(room)}px`);
+				rec(ctx, "Reading view: fits its line", r.width <= room + 1, `${R1(r.width)}px`, `<= ${R1(room)}px`);
+			});
+		} finally {
+			style.remove();
+			app.vault.setConfig("readableLineLength", readableBefore);
+			const [leftCollapsed, rightCollapsed] = sidebarsWereCollapsed;
+			if (leftCollapsed === false) app.workspace.leftSplit?.expand();
+			else app.workspace.leftSplit?.collapse();
+			if (rightCollapsed === false) app.workspace.rightSplit?.expand();
+			else app.workspace.rightSplit?.collapse();
+			await mouseMove(2, 2);
+		}
+	}
+
 	// ---------- run
 
 	async function run(opts) {
@@ -1074,6 +1576,9 @@
 			};
 			drawAtFullSpeed([remote.getCurrentWindow()]);
 			if (OPTS.window) remote.getCurrentWindow().setContentSize(OPTS.window[0], OPTS.window[1]);
+			// What lines are in view, and so what the editor draws while a check counts, depends on both
+			REPORT.env.window = remote.getCurrentWindow().getContentSize();
+			REPORT.env.zoom = Math.round(remote.getCurrentWebContents().getZoomFactor() * 100) / 100;
 			if (OPTS.collapseSidebars) {
 				app.workspace.leftSplit?.collapse();
 				app.workspace.rightSplit?.collapse();
@@ -1239,6 +1744,20 @@
 				await highlightSuite();
 			} catch (error) {
 				rec({ suite: "highlight" }, "no error", false, String(error?.stack || error), "no error");
+			}
+
+			// ---------- html
+			try {
+				await htmlSuite();
+			} catch (error) {
+				rec({ suite: "html" }, "no error", false, String(error?.stack || error), "no error");
+			}
+
+			// ---------- width
+			try {
+				await widthSuite();
+			} catch (error) {
+				rec({ suite: "width" }, "no error", false, String(error?.stack || error), "no error");
 			}
 		} catch (error) {
 			REPORT.fatal = String(error?.stack || error);

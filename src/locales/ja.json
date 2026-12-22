@@ -865,5 +865,22 @@
   "Image Metadata": "画像メタデータ",
   "Calculated Image Properties": "画像の計算プロパティ",
   "Advanced": "高度",
-  "the note's folder": "ノートのフォルダ"
+  "the note's folder": "ノートのフォルダ",
+  "Format (conversion is off)": "形式（変換オフ）",
+  "Conversion is off": "変換オフ",
+  "Crop/rotate/flip cannot save .{extension} images": "切り抜き/回転/反転では .{extension} 画像を保存できません",
+  "Crop/rotate/flip saves AVIF images with FFmpeg. Set where FFmpeg is first: in Convert/compress, with AVIF chosen, or in an AVIF conversion preset.": "切り抜き/回転/反転でAVIF画像を保存するにはFFmpegが必要です。先に「変換/圧縮」でAVIFを選択するか、AVIF変換プリセットでFFmpegのパスを設定してください。",
+  "Toggle drop/paste": "ドラッグ＆ドロップ/貼り付け処理を切り替え",
+  "Toggle conversion on drop/paste": "ドラッグ＆ドロップ/貼り付け時の変換を切り替え",
+  "Skip conversion for next drop/paste": "次回のドラッグ＆ドロップ/貼り付けで変換をスキップ",
+  "Drop/paste turned on.": "ドラッグ＆ドロップ/貼り付け処理を有効にしました。",
+  "Drop/paste turned off. Obsidian will handle dropped and pasted images.": "ドラッグ＆ドロップ/貼り付け処理を無効にしました。ドラッグ＆ドロップや貼り付けされた画像はObsidianが処理します。",
+  "Conversion turned on.": "変換を有効にしました。",
+  "Conversion turned off. Dropped and pasted images are saved as they are. Folder, filename and link presets still apply.": "変換を無効にしました。ドラッグ＆ドロップや貼り付けされた画像はそのまま保存されます。フォルダ・ファイル名・リンクプリセットは引き続き適用されます。",
+  "Drop/paste is off.": "ドラッグ＆ドロップ/貼り付け処理が無効です。",
+  "Conversion is already off.": "変換はすでに無効です。",
+  "The next drop or paste will be saved without conversion.": "次回のドラッグ＆ドロップまたは貼り付けは変換せずに保存されます。",
+  "Skip cancelled.": "スキップをキャンセルしました。",
+  "Conversion skipped for this drop/paste.": "今回のドラッグ＆ドロップ/貼り付けでは変換をスキップしました。",
+  "Nothing to save: the image is unchanged": "保存する変更がありません：画像は変更されていません"
 }

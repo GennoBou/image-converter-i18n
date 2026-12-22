@@ -865,5 +865,22 @@
   "Image Metadata": "Image Metadata",
   "Calculated Image Properties": "Calculated Image Properties",
   "Advanced": "Advanced",
-  "the note's folder": "the note's folder"
+  "the note's folder": "the note's folder",
+  "Format (conversion is off)": "Format (conversion is off)",
+  "Conversion is off": "Conversion is off",
+  "Crop/rotate/flip cannot save .{extension} images": "Crop/rotate/flip cannot save .{extension} images",
+  "Crop/rotate/flip saves AVIF images with FFmpeg. Set where FFmpeg is first: in Convert/compress, with AVIF chosen, or in an AVIF conversion preset.": "Crop/rotate/flip saves AVIF images with FFmpeg. Set where FFmpeg is first: in Convert/compress, with AVIF chosen, or in an AVIF conversion preset.",
+  "Toggle drop/paste": "Toggle drop/paste",
+  "Toggle conversion on drop/paste": "Toggle conversion on drop/paste",
+  "Skip conversion for next drop/paste": "Skip conversion for next drop/paste",
+  "Drop/paste turned on.": "Drop/paste turned on.",
+  "Drop/paste turned off. Obsidian will handle dropped and pasted images.": "Drop/paste turned off. Obsidian will handle dropped and pasted images.",
+  "Conversion turned on.": "Conversion turned on.",
+  "Conversion turned off. Dropped and pasted images are saved as they are. Folder, filename and link presets still apply.": "Conversion turned off. Dropped and pasted images are saved as they are. Folder, filename and link presets still apply.",
+  "Drop/paste is off.": "Drop/paste is off.",
+  "Conversion is already off.": "Conversion is already off.",
+  "The next drop or paste will be saved without conversion.": "The next drop or paste will be saved without conversion.",
+  "Skip cancelled.": "Skip cancelled.",
+  "Conversion skipped for this drop/paste.": "Conversion skipped for this drop/paste.",
+  "Nothing to save: the image is unchanged": "Nothing to save: the image is unchanged"
 }

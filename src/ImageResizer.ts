@@ -6,6 +6,8 @@ import { hasUnescapedPipe } from './utils/markdownPipes';
 import { findMarkdownImageLinks } from './utils/markdownImageLinks';
 import { transactionWithoutScrolling } from './utils/editorWithoutScrolling';
 import { isNoteImage } from './utils/noteImage';
+import { findHtmlImageTags, htmlImageTagSize, htmlTagShowsImage, setHtmlImageTagSize } from './utils/htmlImageTag';
+import { diskPathInAddress } from './utils/vaultAddress';
 
 type ResizeCursor = 'nwse-resize' | 'nesw-resize' | 'ns-resize' | 'ew-resize' | 'default';
 
@@ -169,8 +171,6 @@ export class ImageResizer extends Component {
 
     throttledUpdateImageLink: (image: HTMLImageElement, newWidth: number, newHeight: number, currentHandle: string | null) => void;     // Throttled version of updateImageLink
 
-    // Editor width constraint caching
-    private cachedEditorMaxWidth: number | null = null;
     private linkFormatter: LinkFormatter;
 
     /**
@@ -291,7 +291,6 @@ export class ImageResizer extends Component {
 
         this.editor = null;
         this.markdownView = null;
-        this.cachedEditorMaxWidth = null;
     }
 
     attachView(markdownView: MarkdownView) { // Accept MarkdownView
@@ -356,31 +355,32 @@ export class ImageResizer extends Component {
     }
 
     onActiveViewChange(markdownView: MarkdownView) {
-        // Clear cached editor width when the active Markdown view changes.
-        this.cachedEditorMaxWidth = null;
         this.attachView(markdownView);
     }
 
     onLayoutChange(markdownView: MarkdownView) {
-        // Clear cached editor width when layout changes
-        this.cachedEditorMaxWidth = null;
-        
         // Handle layout changes (e.g., reposition handles)
         this.cleanupHandles();
         this.attachView(markdownView);
     }
 
     /**
-     * Gets the cached editor maximum width, using LinkFormatter's getEditorMaxWidth method.
-     * Caches the result for performance until layout changes.
-     * @returns The editor max width in pixels.
+     * Where the pane the image is in lies on screen: the editor's scroller in Live Preview, the note's view
+     * in Reading view. `visible` is what the pane shows, its margins included: past it the pane scrolls
+     * sideways. `content` is inside its margins, where text goes. Measured each time it is needed: the limit
+     * was the first line's width, kept from the first resize until another note or a layout change, so after
+     * the window or a sidebar made the note wider, which is neither, an image stopped at the old width
+     * (#369). Reading view hides the editor, whose width then fell back to 800. Null without layout.
      */
-    private getCachedEditorMaxWidth(): number {
-        if (this.cachedEditorMaxWidth === null) {
-            // LinkFormatter.getEditorMaxWidth() returns 800 as fallback for invalid/missing values
-            this.cachedEditorMaxWidth = this.linkFormatter.getEditorMaxWidth();
-        }
-        return this.cachedEditorMaxWidth;
+    private getPaneBounds(image: HTMLElement): { width: number; visible: { left: number; right: number }; content: { left: number; right: number } } | null {
+        const pane = image.closest<HTMLElement>(".cm-scroller, .markdown-preview-view");
+        if (!pane || pane.clientWidth <= 0) return null;
+        const style = pane.ownerDocument.defaultView?.getComputedStyle(pane);
+        const paddingLeft = style ? parseFloat(style.paddingLeft) || 0 : 0;
+        const paddingRight = style ? parseFloat(style.paddingRight) || 0 : 0;
+        const left = pane.getBoundingClientRect().left + pane.clientLeft;
+        const right = left + pane.clientWidth;
+        return { width: pane.clientWidth, visible: { left, right }, content: { left: left + paddingLeft, right: right - paddingRight } };
     }
 
     /**
@@ -414,21 +414,38 @@ export class ImageResizer extends Component {
     }
 
     /**
-     * The widest a resize can make the image: the editor's width, or the room the image has where it is
-     * when that is narrower. CSS (max-width: 100%) keeps an image within its line, which a list's indent,
-     * a wrapped image's gap or a narrow window makes narrower than the editor, and a wider size would only
-     * narrow the image and leave its height. Measured by asking for the editor's width, which is put back
-     * before anything is drawn. In a table the cell would widen instead, so there it is the editor's width.
+     * The widest a resize can make the image: the room it has where it is. Measured by asking for twice the
+     * pane's width, put back before anything is drawn, and reading what the CSS draws.
+     * - Where the CSS keeps the image within the pane's width, the CSS's limit: Obsidian's max-width: 100%
+     *   keeps an image within its line, which Readable line length, a CSS snippet, a list's indent, a wrapped
+     *   image's gap or a narrow window makes narrower than the pane, and a wider size would only narrow the
+     *   image and leave its height. CSS that lets an image's line be wider than the text's lets the image be
+     *   wider too: it stopped at the first line's width, the text's (#369). CSS that puts an image in the
+     *   pane's margins on purpose keeps it there, but not past the pane's edges, where it would scroll sideways.
+     * - Where the CSS lets the image be wider than the pane (max-width: none), the pane's margins, from where
+     *   the image starts: after the line numbers, a list's indent or in Readable line length's column, as
+     *   wide as the pane it would run past its edge. An image aligned right grows to the left, and stops at
+     *   the left margin.
+     * In a table the cell would widen instead, so there it is the editor's width.
      */
     private getMaxWidthForImage(image: HTMLImageElement | HTMLVideoElement): number {
-        const editorWidth = this.getCachedEditorMaxWidth();
-        if (this.isImageInTableWidget(image)) return editorWidth;
+        if (this.isImageInTableWidget(image)) return this.linkFormatter.getEditorMaxWidth();
+        const pane = this.getPaneBounds(image);
+        // Without layout, as in tests, the editor's width
+        // (LinkFormatter.getEditorMaxWidth() returns 800 as fallback for invalid/missing values)
+        const trialWidth = pane ? pane.width * 2 : this.linkFormatter.getEditorMaxWidth();
         const { width } = image.style;
-        image.setCssStyles({ width: `${editorWidth}px` });
-        const room = image.offsetWidth;
+        image.setCssStyles({ width: `${trialWidth}px` });
+        const drawn = image.offsetWidth;
+        const { left } = image.getBoundingClientRect();
         image.setCssStyles({ width });
-        // 0 without layout
-        return room > 0 ? Math.min(room, editorWidth) : editorWidth;
+        if (!pane) return drawn > 0 ? Math.min(drawn, trialWidth) : trialWidth;
+        const contentWidth = pane.content.right - pane.content.left;
+        // 0 when the image is not drawn
+        if (drawn <= 0) return contentWidth;
+        const bounds = drawn <= pane.width ? pane.visible : pane.content;
+        const room = Math.floor(Math.min(drawn, bounds.right - left, left + drawn - bounds.left));
+        return room > 0 ? room : contentWidth;
     }
 
     /**
@@ -1038,6 +1055,68 @@ export class ImageResizer extends Component {
     }
 
     /**
+     * How the theme places an image that has no alignment, so the resize frame can take that place and
+     * the image fill the frame. An aligned image's frame is placed by the alignment's rules (styles.css),
+     * and a floated one's by the frame's own.
+     * - A block: which of its side margins are auto. Blue Topaz makes every image in Live Preview a block
+     *   with auto margins, which centres one that Obsidian puts in no .image-wrapper: in callouts, tables
+     *   and embedded notes, and in Reading view. The frame, an inline block only as wide as the image,
+     *   brought those margins to 0, so the image jumped to the start of its line on hover.
+     * - Inline: its vertical-align. A bare <img>, such as an HTML <img> tag, sits on the text's baseline,
+     *   with room for descenders below it, and the frame sat at the bottom of the line, which left that
+     *   room out, so the lines after it moved up. An image in an embed has vertical-align: bottom, as the
+     *   frame does.
+     * computedStyleMap() gives a margin as written, auto, where getComputedStyle() gives the pixels it came to.
+     */
+    private static themePlacement(image: HTMLImageElement): { block: boolean; autoLeft: boolean; autoRight: boolean; verticalAlign: string } | null {
+        if (image.closest(".image-converter-aligned")) return null;
+        if (typeof image.computedStyleMap !== "function") return null;
+        const styles = image.computedStyleMap();
+        if ((styles.get("float")?.toString() ?? "none") !== "none") return null;
+        const display = styles.get("display")?.toString() ?? "";
+        if (!display || display === "none" || display === "contents") return null;
+        const block = !display.startsWith("inline");
+        return {
+            block,
+            autoLeft: block && styles.get("margin-left")?.toString() === "auto",
+            autoRight: block && styles.get("margin-right")?.toString() === "auto",
+            verticalAlign: block ? "" : (styles.get("vertical-align")?.toString() ?? ""),
+        };
+    }
+
+    /**
+     * The image's max-width when it is a share of its line, such as Shimmering Focus's 50%. In the frame,
+     * a share is of the frame, which is only as wide as the image, so a hovered 200px image whose limit
+     * was half its line shrank to 100px, and a drag drew it at half the width dragged. The frame is
+     * placed in the image's line, so the same share of it there is the limit the image had. Null for
+     * 100%, which comes to the frame's width, as wide as the image, and for a length or none.
+     */
+    private static shareOfLineMaxWidth(image: HTMLImageElement): string | null {
+        if (typeof image.computedStyleMap !== "function") return null;
+        const maxWidth = image.computedStyleMap().get("max-width")?.toString() ?? "";
+        return maxWidth.includes("%") && maxWidth !== "100%" ? maxWidth : null;
+    }
+
+    /**
+     * The image's margins, in pixels, by side. A side whose margin is auto is left out: the frame's
+     * classes place a block by its auto margins (themePlacement).
+     */
+    private static marginsOf(image: HTMLImageElement): Partial<Record<"marginTop" | "marginRight" | "marginBottom" | "marginLeft", number>> {
+        const view = image.ownerDocument.defaultView;
+        if (!view) return {};
+        const computed = view.getComputedStyle(image);
+        const written = typeof image.computedStyleMap === "function" ? image.computedStyleMap() : null;
+        const sides = { marginTop: "margin-top", marginRight: "margin-right", marginBottom: "margin-bottom", marginLeft: "margin-left" } as const;
+        const margins: Partial<Record<keyof typeof sides, number>> = {};
+        for (const [side, property] of Object.entries(sides) as [keyof typeof sides, string][]) {
+            if (written?.get(property)?.toString() === "auto") continue;
+            const pixels = parseFloat(computed.getPropertyValue(property));
+            if (Number.isFinite(pixels)) margins[side] = pixels;
+        }
+        return margins;
+    }
+
+    /**
      * Creates resize handles for internal images and attaches them to the image.
      *
      * @param image - The HTMLImageElement for which to create handles.
@@ -1048,7 +1127,25 @@ export class ImageResizer extends Component {
 
         const parent = image.parentElement;
         if (!parent) return;
-        const container = parent.createDiv({ cls: "image-resize-container" });
+        // Read before the frame is added: the theme's rules for the image can change once it has a sibling
+        const placement = ImageResizer.themePlacement(image);
+        const maxWidth = ImageResizer.shareOfLineMaxWidth(image);
+        const marginsBefore = placement ? ImageResizer.marginsOf(image) : null;
+        // Made with no parent and put in its place once, below, which moves it into a popout window's
+        // document too. parent.createDiv() appended it to the parent first, so each hover inserted it twice
+        const container = createDiv({ cls: "image-resize-container" });
+        if (placement?.block) {
+            container.addClass("image-resize-container-block");
+            container.toggleClass("image-resize-container-auto-left", placement.autoLeft);
+            container.toggleClass("image-resize-container-auto-right", placement.autoRight);
+        } else if (placement?.verticalAlign && placement.verticalAlign !== "bottom") {
+            container.setCssStyles({ verticalAlign: placement.verticalAlign });
+        }
+        // The frame takes the share of the line the image could have, and the image fills the frame (styles.css)
+        if (maxWidth) {
+            container.addClass("image-resize-container-max-width");
+            container.setCssProps({ "--image-converter-frame-max-width": maxWidth });
+        }
 
         // Check for and apply existing alignment classes
         const alignmentClasses = [
@@ -1067,6 +1164,20 @@ export class ImageResizer extends Component {
 
         parent.insertBefore(container, image);
         container.appendChild(image);
+
+        // The margins the image had are the frame's now. A theme's rule can give the image a margin only
+        // where it is, as Baseline and Cupertino give the first thing under a heading one, which the image
+        // in the frame no longer is, so it lost its margin and moved up 20px. A margin it keeps in the
+        // frame stays its own, and is not doubled. The frame's own margins are set too, so a rule for the
+        // frame cannot move it either.
+        if (marginsBefore) {
+            const marginsInFrame = ImageResizer.marginsOf(image);
+            const frameMargins: Partial<Record<keyof typeof marginsBefore, string>> = {};
+            for (const [side, before] of Object.entries(marginsBefore) as [keyof typeof marginsBefore, number][]) {
+                frameMargins[side] = `${before - (marginsInFrame[side] ?? 0)}px`;
+            }
+            container.setCssStyles(frameMargins);
+        }
 
         const handleTypes = ["nw", "ne", "sw", "se", "n", "s", "e", "w"];
         this.handles = handleTypes.map((type) => {
@@ -1268,12 +1379,12 @@ export class ImageResizer extends Component {
                 }
             }
 
-            // Apply the editor's width, or the room the image has in its line when that is narrower
-            const maxEditorWidth = Math.min(this.getCachedEditorMaxWidth(), this.activeImageMaxWidth);
+            // The room the image has where it is, measured when the drag started
+            const maxWidth = this.activeImageMaxWidth;
 
-            if (newWidth > maxEditorWidth) {
+            if (newWidth > maxWidth) {
                 const aspectRatio = this.initialAspectRatio;
-                newWidth = maxEditorWidth;
+                newWidth = maxWidth;
                 
                 // Recalculate height to maintain aspect ratio
                 if (this.currentHandle === "border" || 
@@ -1456,15 +1567,15 @@ export class ImageResizer extends Component {
         // Prefer the declared style width units to decide whether to keep % or use px
         const declaredWidth = image.style.width || "";
 
-        // Apply the editor's width, or for a width in pixels the room the image has in its line when that
-        // is narrower: past it, the image would only be narrowed, and grow taller on each step
-        const maxEditorWidth = declaredWidth.endsWith("%")
-            ? this.getCachedEditorMaxWidth()
+        // A width in pixels stops at the room the image has where it is: past it, the image would only be
+        // narrowed, and grow taller on each step. A width in % is kept within 1–100% of its line already
+        const maxWidth = declaredWidth.endsWith("%")
+            ? Infinity
             : this.getMaxWidthForImage(image);
 
-        if (newWidth > maxEditorWidth) {
+        if (newWidth > maxWidth) {
             const aspectRatio = this.initialAspectRatio;
-            newWidth = maxEditorWidth;
+            newWidth = maxWidth;
             newHeight = newWidth / aspectRatio; // Always maintain aspect ratio for scroll resize
         }
 
@@ -1796,8 +1907,33 @@ export class ImageResizer extends Component {
         let cursorPosition: EditorPosition | null = null; // Initialize cursor position
         const cursorLocation = this.plugin.settings.resizeCursorLocation;
 
+        // Replaces the link or tag at startCh to endCh with text, and puts the cursor where the setting says
+        const addChange = (line: number, startCh: number, endCh: number, text: string) => {
+            changes.push({ from: { line, ch: startCh }, to: { line, ch: endCh }, text });
+            if (cursorLocation === "front") {
+                cursorPosition = { line, ch: startCh };
+            } else if (cursorLocation === "back") {
+                cursorPosition = { line, ch: startCh + text.length };
+            } else if (cursorLocation === "below") {
+                // Below the link, and below the callout it is in
+                const endLine = this.getEndOfCallout(editor, this.getEndLineOfLink(editor, line, startCh, endCh));
+                cursorPosition = { line: endLine + 1, ch: 0 };
+            }
+        };
+
+        // An <img> tag gets the size drawn: its width, and its height when it gives one or the image is
+        // drawn in another shape than its file's, which its width alone would not keep (#402)
+        const naturalHeight = image.naturalWidth > 0 ? (resolvedWidth * image.naturalHeight) / image.naturalWidth : null;
+        const reshaped = naturalHeight !== null && Math.abs(resolvedHeight - naturalHeight) > 1;
 
         this.forEachLineOutsideFrontmatter(editor, (lineContent, line, lineContext) => {
+            for (const tag of findHtmlImageTags(lineContent)) {
+                if (!htmlTagShowsImage(tag.src, imageName)) continue;
+                const height = reshaped || htmlImageTagSize(tag.fullMatch).height !== null ? resolvedHeight : null;
+                const updatedTag = setHtmlImageTagSize(tag.fullMatch, resolvedWidth, height);
+                if (updatedTag !== tag.fullMatch) addChange(line, tag.index, tag.index + tag.fullMatch.length, updatedTag);
+            }
+
             const matches = this.findAllMatches(lineContent, lineContext.isTableRow).filter(match => {
                 const matchFilename = this.isBase64Image(match.path) ? match.path : this.getFilenameFromPath(match.path);
                 return matchFilename === normalizedTargetName;
@@ -1868,22 +2004,7 @@ export class ImageResizer extends Component {
                 }
 
                 if (updatedContent) {
-                    const startCh = match.index;
-                    const endCh = startCh + match.fullMatch.length;
-                    changes.push({ from: { line, ch: startCh }, to: { line, ch: endCh }, text: updatedContent });
-
-                    // Determine cursor position based on settings
-                    let endLine = line; // Initialize endLine with the current line
-                    if (cursorLocation === "front") {
-                        cursorPosition = { line, ch: startCh };
-                    } else if (cursorLocation === "back") {
-                        cursorPosition = { line, ch: startCh + updatedContent.length };
-                    } else if (cursorLocation === "below") {
-                        endLine = this.getEndLineOfLink(editor, line, startCh, endCh);
-                        // NEW: Check for callout and adjust endLine
-                        endLine = this.getEndOfCallout(editor, endLine);
-                        cursorPosition = { line: endLine + 1, ch: 0 };
-                    }
+                    addChange(line, match.index, match.index + match.fullMatch.length, updatedContent);
                 }
             });
         });
@@ -2289,7 +2410,11 @@ export class ImageResizer extends Component {
         }
 
         if (this.isExternalLink(imageName)) {
-            return imageName;
+            // Obsidian on Android draws vault images at http:// addresses too, which end in ?<time of the save>
+            // once a dialog saved over the image (refreshImageInView()). No link holds that part, while a web
+            // image's link holds its address's
+            const { adapter } = this.plugin.app.vault;
+            return diskPathInAddress(adapter, imageName) === null ? imageName : imageName.split("?")[0];
         }
 
         try {

@@ -78,6 +78,8 @@ export class Modal {
   constructor(app: App) {
     this.app = app;
     this.scope = new Scope();
+    // As Obsidian's: Escape on the modal's own scope closes it
+    this.scope.register([], 'Escape', () => this.close());
     this.modalEl = document.createElement('div');
     this.containerEl = document.createElement('div');
     this.titleEl = document.createElement('div');
@@ -253,6 +255,7 @@ export class DropdownComponent {
     this.selectEl = document.createElement('select');
     containerEl.appendChild(this.selectEl);
   }
+  setDisabled(disabled: boolean): this { this.selectEl.disabled = disabled; return this; }
   addOption(value: string, label: string): this {
     const opt = document.createElement('option');
     opt.value = value; opt.textContent = label;
@@ -285,6 +288,7 @@ export class SliderComponent {
     this.sliderEl.type = 'range';
     containerEl.appendChild(this.sliderEl);
   }
+  setDisabled(disabled: boolean): this { this.sliderEl.disabled = disabled; return this; }
   setLimits(min: number, max: number, step: number): this {
     this.sliderEl.min = String(min);
     this.sliderEl.max = String(max);
@@ -643,7 +647,8 @@ export function normalizePath(pathname: string): string {
     normalized = normalized.slice(1);
   }
 
-  return normalized;
+  // As Obsidian's: non-breaking spaces become spaces, and an accent stored as a character of its own joins its letter
+  return normalized.replace(/[\u00A0\u202F]/g, ' ').normalize('NFC');
 }
 
 export function getLinkpath(linktext: string): string {
