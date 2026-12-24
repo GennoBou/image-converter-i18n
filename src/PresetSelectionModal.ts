@@ -35,6 +35,10 @@ export class PresetSelectionModal extends Modal {
 
     private customFilenameText: TextComponent | null = null;
     private customFolderText: TextComponent | null = null;
+    /** The caption field, there only while captions are on */
+    private captionText: TextComponent | null = null;
+    /** The address the window shows its image from, until it closes */
+    private imageUrl: string | null = null;
 
     private previewContainer: HTMLDivElement | null = null;
     private updateTimeout: number | null = null;
@@ -55,17 +59,26 @@ export class PresetSelectionModal extends Modal {
     constructor(
         app: App,
         private settings: ImageConverterSettings,
+        /** The dropped or pasted image the window is for. Several dropped together each open one. */
+        private image: File,
         private onApply: (
             conversionPreset: ConversionPreset,
             filenamePreset: FilenamePreset,
             folderPreset: FolderPreset,
             linkFormatPreset: LinkFormatPreset,
-            resizePreset: NonDestructiveResizePreset
+            resizePreset: NonDestructiveResizePreset,
+            /** As typed, or "" for none */
+            caption: string
         ) => void,
         private plugin: ImageConverterPlugin,
         variableProcessor: VariableProcessor,
         /** Called when the window closes without Apply: Escape, its close button or Edit presets. */
-        private onCancel?: () => void
+        private onCancel?: () => void,
+        /**
+         * Whether the image is saved without conversion: "Toggle conversion on drop/paste" has it off,
+         * or "Skip conversion for next drop/paste" skips its drop or paste. The format and quality are then greyed out.
+         */
+        private conversionOff = false
     ) {
         super(app);
         this.variableProcessor = variableProcessor;
@@ -153,6 +166,18 @@ export class PresetSelectionModal extends Modal {
         void this.plugin.saveSettings();
     }
 
+    /**
+     * Opens the window with the text of its filename field selected, so a name can be typed at once. Obsidian
+     * gives the focus to the window's first button as it opens, so the field takes it straight after, not on a
+     * timer: images dropped together each open a window, and one behind that took the focus later sent it to
+     * the first button of the window in front. When that one closes, Obsidian gives this field the focus back.
+     */
+    open() {
+        super.open();
+        this.customFilenameText?.inputEl.focus();
+        this.customFilenameText?.inputEl.select();
+    }
+
     onOpen() {
         const { contentEl } = this;
         contentEl.empty();
@@ -163,9 +188,14 @@ export class PresetSelectionModal extends Modal {
         
         // Compact header with title and mini global preset
         this.createCompactHeader(mainContainer);
+
+        this.createImageRow(mainContainer);
         
         // Input section with inline presets
         this.createCompactInputSection(mainContainer);
+
+        // As in the right-click menu, whose caption field shows only while captions are on
+        if (this.settings.enableImageCaptions) this.createCaptionInput(mainContainer);
         
         // Processing options in compact grid
         this.createCompactProcessingSection(mainContainer);
@@ -178,14 +208,6 @@ export class PresetSelectionModal extends Modal {
 
         // Initialize preview
         void this.updatePreviews();
-
-        // Focus the filename input field after a short delay to ensure DOM is ready
-        window.setTimeout(() => {
-            if (this.customFilenameText && this.customFilenameText.inputEl) {
-                this.customFilenameText.inputEl.focus();
-                this.customFilenameText.inputEl.select(); // Optional: select all text for easy replacement
-            }
-        }, 50);
     }
 
     private createCompactHeader(container: HTMLElement) {
@@ -211,6 +233,39 @@ export class PresetSelectionModal extends Modal {
         // Global preset dropdown on the right
         const globalMini = header.createDiv("image-converter-global-mini");
         this.createGlobalPresetDropdown(globalMini);
+    }
+
+    /** Which image the window is for: a pasted image is always named "image.png", so a small picture of it too. */
+    private createImageRow(container: HTMLElement) {
+        const row = container.createDiv("image-converter-modal-image");
+        this.imageUrl = URL.createObjectURL(this.image);
+        const picture = row.createEl("img", {
+            cls: "image-converter-modal-image-picture",
+            attr: { src: this.imageUrl, alt: "" },
+        });
+        // Obsidian cannot draw HEIC or TIFF: the image's name alone then, not a broken picture
+        picture.onerror = () => picture.remove();
+        row.createSpan({ text: this.image.name, cls: "image-converter-modal-image-name" });
+    }
+
+    /**
+     * The caption that goes in the image's link. Unlike the folder and filename, it is not remembered for the
+     * next image: it describes this one.
+     */
+    private createCaptionInput(container: HTMLElement) {
+        // A label around its field, not one for its id: the windows of images dropped together would share the id
+        const group = container.createEl("label", { cls: "image-converter-compact-input-group image-converter-caption-input-group" });
+        group.createDiv("image-converter-label-dropdown-row").createDiv({ text: t("💬 Caption"), cls: "image-converter-group-label" });
+        const setting = new Setting(group.createDiv("image-converter-input-row"))
+            .setClass("image-converter-text-setting")
+            .addText((text) => {
+                this.captionText = text;
+                text.setPlaceholder(t("Shown under the image"));
+                text.inputEl.addClass("image-converter-full-width-input");
+                text.inputEl.addClass("image-converter-modal-caption");
+            });
+        setting.settingEl.addClass("image-converter-text-setting-item");
+        setting.settingEl.addClass("image-converter-hide-name-desc");
     }
 
     private createCompactInputSection(container: HTMLElement) {
@@ -375,7 +430,10 @@ export class PresetSelectionModal extends Modal {
         
         // Column Header Row 1: Format and Link
         const headerRow1 = this.processingCardContent.createDiv("image-converter-grid-header-row");
-        headerRow1.createDiv({ text: t("Format"), cls: "image-converter-grid-header" });
+        headerRow1.createDiv({
+            text: this.conversionOff ? t("Format (conversion is off)") : t("Format"),
+            cls: "image-converter-grid-header",
+        });
         headerRow1.createDiv({ text: t("Link"), cls: "image-converter-grid-header" });
         
         // Component Row 1: Format dropdown and Link dropdown
@@ -383,12 +441,14 @@ export class PresetSelectionModal extends Modal {
 
         // Format dropdown
         const formatDiv = componentRow1.createDiv("image-converter-grid-component");
+        if (this.conversionOff) formatDiv.addClass("image-converter-conversion-off");
         this.conversionPresetDropdown = new Setting(formatDiv)
             .addDropdown((dropdown) => {
                 this.settings.conversionPresets.forEach((preset) => {
                     dropdown.addOption(preset.name, preset.name);
                 });
                 dropdown.setValue(this.selectedConversionPreset.name);
+                dropdown.setDisabled(this.conversionOff);
                 dropdown.onChange((value) => {
                     this.selectedConversionPreset = this.settings.conversionPresets.find(preset => preset.name === value) || this.settings.conversionPresets[0];
                     this.updateConversionSettings(card);
@@ -425,6 +485,7 @@ export class PresetSelectionModal extends Modal {
             text: t("Quality {quality}%", { quality: this.selectedConversionPreset.quality }), 
             cls: "image-converter-grid-header image-converter-quality-header" 
         });
+        if (this.conversionOff) qualityHeader.addClass("image-converter-conversion-off");
         
         // Component Row 2: Resize dropdown and Quality slider
         const componentRow2 = this.processingCardContent.createDiv("image-converter-grid-component-row");
@@ -449,11 +510,13 @@ export class PresetSelectionModal extends Modal {
 
         // Quality slider
         const qualityDiv = componentRow2.createDiv("image-converter-grid-component");
+        if (this.conversionOff) qualityDiv.addClass("image-converter-conversion-off");
         this.conversionQualitySetting = new Setting(qualityDiv)
             .addSlider((slider) => {
                 slider
                     .setLimits(0, 100, 1)
                     .setValue(this.selectedConversionPreset.quality)
+                    .setDisabled(this.conversionOff)
                     .onChange((value) => {
                         this.selectedConversionPreset.quality = value;
                         // Update the quality header text
@@ -486,6 +549,21 @@ export class PresetSelectionModal extends Modal {
         
         // Only handle color depth for PNG if needed in future updates
         // For now, we keep the 2x2 grid layout clean and simple
+    }
+
+    /**
+     * Enter in the folder, filename or caption field does what Apply does. Elsewhere it is left alone, so it still
+     * presses the button or opens the dropdown that has the focus. The window's own scope goes with the window.
+     */
+    private applyOnEnter(applyButton: HTMLButtonElement) {
+        this.scope.register([], "Enter", (evt: KeyboardEvent) => {
+            // This Enter ends an IME composition: it is the field's
+            if (evt.isComposing) return;
+            const fields: (EventTarget | undefined)[] = [this.customFolderText?.inputEl, this.customFilenameText?.inputEl, this.captionText?.inputEl];
+            if (!evt.target || !fields.includes(evt.target)) return;
+            applyButton.click();
+            return false;
+        });
     }
 
     private createActionButtons(container: HTMLElement) {
@@ -534,10 +612,12 @@ export class PresetSelectionModal extends Modal {
                             filenamePresetCopy,
                             folderPresetCopy,
                             this.selectedLinkFormatPreset,
-                            this.selectedResizePreset
+                            this.selectedResizePreset,
+                            this.captionText?.getValue().trim() ?? ""
                         );
                         this.close();
                     });
+                this.applyOnEnter(button.buttonEl);
             });
     }
 
@@ -658,15 +738,10 @@ export class PresetSelectionModal extends Modal {
 
             try {
                 const activeFile = this.app.workspace.getActiveFile();
-                const firstImage = this.app.vault
-                    .getFiles()
-                    .find((file) => file.extension.match(/^(jpg|jpeg|png|gif|webp)$/i));
-
-                const fileToUse = activeFile?.extension.match(/^(jpg|jpeg|png|gif|webp)$/i) ? activeFile : firstImage;
 
                 const newContent = createDiv();
 
-                const context = { file: fileToUse || this.app.vault.getFiles()[0], activeFile: activeFile || this.app.vault.getFiles()[0] };
+                const context = { file: this.image, activeFile: activeFile || this.app.vault.getFiles()[0] };
                 // What saving would refuse. Apply saves the one-off folder as a custom folder.
                 const errors = [
                     ...(folderTemplate ? validateFolderTemplate(this.variableProcessor, folderTemplate, context, "vault").errors : []),
@@ -744,13 +819,14 @@ export class PresetSelectionModal extends Modal {
         if (!this.processingCardPreview) return;
 
         // Generate preview text with current settings
-        const formatText = this.selectedConversionPreset.name;
-        const qualityText = `${this.selectedConversionPreset.quality}%`;
+        const conversionText = this.conversionOff
+            ? t("Conversion is off")
+            : `${this.selectedConversionPreset.name} ${this.selectedConversionPreset.quality}%`;
         const linkText = this.selectedLinkFormatPreset.name;
         const resizeText = this.selectedResizePreset.name;
 
         // Create compact preview display
-        const previewText = `${formatText} ${qualityText} • ${linkText} • ${resizeText}`;
+        const previewText = `${conversionText} • ${linkText} • ${resizeText}`;
         
         // Update the text content of the preview div
         this.processingCardPreview.textContent = previewText;
@@ -783,10 +859,15 @@ export class PresetSelectionModal extends Modal {
         this.conversionQualitySetting = null;
         this.customFilenameText = null;
         this.customFolderText = null;
+        this.captionText = null;
         this.previewContainer = null;
 
         const { contentEl } = this;
         contentEl.empty();
+        if (this.imageUrl) {
+            URL.revokeObjectURL(this.imageUrl);
+            this.imageUrl = null;
+        }
         if (!this.applied) this.onCancel?.();
     }
 }

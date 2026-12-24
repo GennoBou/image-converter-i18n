@@ -78,6 +78,8 @@ export class Modal {
   constructor(app: App) {
     this.app = app;
     this.scope = new Scope();
+    // As Obsidian's: Escape on the modal's own scope closes it
+    this.scope.register([], 'Escape', () => this.close());
     this.modalEl = document.createElement('div');
     this.containerEl = document.createElement('div');
     this.titleEl = document.createElement('div');
@@ -253,6 +255,7 @@ export class DropdownComponent {
     this.selectEl = document.createElement('select');
     containerEl.appendChild(this.selectEl);
   }
+  setDisabled(disabled: boolean): this { this.selectEl.disabled = disabled; return this; }
   addOption(value: string, label: string): this {
     const opt = document.createElement('option');
     opt.value = value; opt.textContent = label;
@@ -285,6 +288,7 @@ export class SliderComponent {
     this.sliderEl.type = 'range';
     containerEl.appendChild(this.sliderEl);
   }
+  setDisabled(disabled: boolean): this { this.sliderEl.disabled = disabled; return this; }
   setLimits(min: number, max: number, step: number): this {
     this.sliderEl.min = String(min);
     this.sliderEl.max = String(max);
@@ -563,22 +567,28 @@ export class MenuItem {
   icon = '';
   warning = false;
   checked: boolean | null = null;
+  submenu: Menu | null = null;
   private click: (() => void) | null = null;
   setTitle(title: string) { this.title = title; return this; }
   setIcon(iconName: string) { this.icon = iconName; return this; }
   setWarning(isWarning: boolean) { this.warning = isWarning; return this; }
   setChecked(checked: boolean | null) { this.checked = checked; return this; }
   onClick(cb: () => void) { this.click = cb; return this; }
+  setSubmenu() { this.submenu ??= new Menu(); return this.submenu; }
   trigger() { this.click?.(); }
 }
 
 export class Menu extends Component {
   /** The menu that showAtPosition last showed, for tests to pick its items. */
   static lastShown: Menu | null = null;
+  /** Obsidian's "Native menus" setting: each new menu, a submenu too, starts with it. */
+  static useNativeMenu = false;
+  useNativeMenu = Menu.useNativeMenu;
   items: MenuItem[] = [];
   private hideCallbacks: Array<() => void> = [];
   addItem(cb: (item: MenuItem) => void) { const i = new MenuItem(); cb(i); this.items.push(i); return this; }
   addSeparator() { return this; }
+  setUseNativeMenu(useNativeMenu: boolean) { this.useNativeMenu = useNativeMenu; return this; }
   showAtMouseEvent(_evt: MouseEvent) {
     // In integration-lite tests, simulate user clicking actionable items
     // Trigger each item's click handler once to exercise flows
@@ -643,7 +653,8 @@ export function normalizePath(pathname: string): string {
     normalized = normalized.slice(1);
   }
 
-  return normalized;
+  // As Obsidian's: non-breaking spaces become spaces, and an accent stored as a character of its own joins its letter
+  return normalized.replace(/[\u00A0\u202F]/g, ' ').normalize('NFC');
 }
 
 export function getLinkpath(linktext: string): string {

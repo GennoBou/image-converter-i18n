@@ -1,6 +1,7 @@
 import { Notice, SettingDefinitionGroup } from "obsidian";
 import { t } from "../../i18n";
 import ImageConverterPlugin from "../../main";
+import { LINK_SIZE_OPTIONS } from "../../utils/linkSize";
 import { SettingChangeHandlers, SettingKey, SettingsSection, showReloadNotice } from "../settingsSection";
 
 /** The "Drag & scroll resize" settings. */
@@ -68,6 +69,19 @@ export class ImageDragResizeSection implements SettingsSection {
                     desc: t("Adjust how sensitive the scroll-wheel resize is (0.01-1.0)"),
                     visible: () => isEnabled() && this.plugin.settings.isScrollResizeEnabled,
                     control: { type: "slider", key: "resizeSensitivity", min: 0.01, max: 1, step: 0.01 },
+                },
+                {
+                    name: t("Size saved in the link"),
+                    desc: t("What a drag or scroll resize writes in the image's link. Width only is what Obsidian's own resize saves, and keeps the image in proportion. An image you stretch gets its height too, so it stays stretched."),
+                    visible: isEnabled,
+                    control: {
+                        type: "dropdown",
+                        key: "resizeLinkSize",
+                        options: {
+                            width: t(LINK_SIZE_OPTIONS.width),
+                            "width-and-height": t(LINK_SIZE_OPTIONS["width-and-height"]),
+                        },
+                    },
                 },
                 {
                     name: t("Disable Obsidian image selection on click"),
