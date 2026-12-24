@@ -13,6 +13,7 @@ import { SupportedImageFormats } from "./SupportedImageFormats";
 import { getVaultConfigString } from "./utils/vaultConfig";
 import { t } from "./i18n";
 import { extensionForFormat } from "./utils/imageExtension";
+import { vaultPathOfMobileAddress } from "./utils/vaultAddress";
 
 const WINDOWS_MAX_PATH = 260;
 
@@ -188,12 +189,19 @@ export class FolderAndFilenameManagement {
         return validateFolderTemplate(this.variableProcessor, template, context, base);
     }
 
+    /**
+     * Where a dropped or pasted image is saved, and under what name.
+     *
+     * @param convert - Whether the image is converted. When it is not, its name keeps its own
+     * extension, whatever the conversion preset's format.
+     */
     async determineDestination(
         file: File,
         activeFile: TFile,
         selectedConversionPreset: ConversionPreset,
         selectedFilenamePreset: FilenamePreset,
-        selectedFolderPreset: FolderPreset
+        selectedFolderPreset: FolderPreset,
+        convert = true
     ): Promise<{ destinationPath: string; newFilename: string; counterName?: string }> {
         // Step 0: Validate templates before processing
         this.validateTemplates(file, activeFile, selectedFilenamePreset, selectedFolderPreset);
@@ -203,7 +211,8 @@ export class FolderAndFilenameManagement {
             selectedFolderPreset,
             file,
             activeFile,
-            selectedConversionPreset
+            selectedConversionPreset,
+            convert
         );
 
         let newFilename: string;
@@ -237,7 +246,7 @@ export class FolderAndFilenameManagement {
             }
 
             // Step 3: Add the appropriate file extension based on conversion settings
-            newFilename = this.addCorrectExtension(newFilename, file, selectedConversionPreset);
+            newFilename = this.addCorrectExtension(newFilename, file, selectedConversionPreset, convert);
         } catch (error) {
             // The caller gets no name to free when this fails, so it is freed here
             if (counterName) this.releaseCounterName(counterName);
@@ -362,7 +371,8 @@ export class FolderAndFilenameManagement {
         selectedFolderPreset: FolderPreset,
         file: File,
         activeFile: TFile,
-        selectedConversionPreset?: ConversionPreset
+        selectedConversionPreset?: ConversionPreset,
+        convert = true
     ): Promise<string> {
         let destinationDir = "";
 
@@ -371,7 +381,8 @@ export class FolderAndFilenameManagement {
                 destinationDir = await this.getObsidianAttachmentFolderPath(
                     file,
                     activeFile,
-                    selectedConversionPreset
+                    selectedConversionPreset,
+                    convert
                 );
                 break;
             case "ROOT":
@@ -661,12 +672,14 @@ export class FolderAndFilenameManagement {
      * extension it will be saved with, since the folder may depend on either.
      * @param activeFile - The note the image is attached to.
      * @param selectedConversionPreset - The conversion preset, which decides the extension.
+     * @param convert - Whether the image is converted. When it is not, it keeps its own extension.
      * @returns The vault-relative folder path, `/` for the vault root.
      */
     private async getObsidianAttachmentFolderPath(
         file: File,
         activeFile: TFile,
-        selectedConversionPreset?: ConversionPreset
+        selectedConversionPreset?: ConversionPreset,
+        convert = true
     ): Promise<string> {
         const fileManager = this.app.fileManager as Partial<App["fileManager"]> | undefined;
         if (typeof fileManager?.getAvailablePathForAttachment !== "function") {
@@ -675,7 +688,7 @@ export class FolderAndFilenameManagement {
 
         const lastDotIndex = file.name.lastIndexOf(".");
         const baseName = lastDotIndex > 0 ? file.name.substring(0, lastDotIndex) : file.name;
-        const probeName = this.addCorrectExtension(baseName || "image", file, selectedConversionPreset);
+        const probeName = this.addCorrectExtension(baseName || "image", file, selectedConversionPreset, convert);
 
         try {
             const attachmentPath = normalizePath(
@@ -827,14 +840,15 @@ export class FolderAndFilenameManagement {
     private addCorrectExtension(
         filename: string,
         file: File | TFile,
-        selectedConversionPreset?: ConversionPreset
+        selectedConversionPreset?: ConversionPreset,
+        convert = true
     ): string {
         const originalExtension = file.name
             .substring(file.name.lastIndexOf("."))
             .toLowerCase();
 
-        // First check if conversion should be skipped
-        if (selectedConversionPreset && this.shouldSkipConversion(file.name, selectedConversionPreset)) {
+        // An image that is not converted keeps its own extension
+        if (!convert || (selectedConversionPreset && this.shouldSkipConversion(file.name, selectedConversionPreset))) {
             return `${filename}${originalExtension}`;
         }
 
@@ -1188,6 +1202,10 @@ export class FolderAndFilenameManagement {
             if (abstractFile instanceof TFile) {
                 return abstractFile.path;
             }
+
+            // The mobile apps' addresses for vault files, which on Android start with http:// as a web image's do
+            const mobilePath = vaultPathOfMobileAddress(this.app.vault.adapter, srcAttribute);
+            if (mobilePath !== null) return mobilePath;
 
             // 2. Handle specific "app://" URI pattern with potential OS path
             if (srcAttribute.startsWith('app://')) {

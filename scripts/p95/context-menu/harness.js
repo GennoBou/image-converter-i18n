@@ -19,7 +19,9 @@
 //   cut and delete Cut and "Delete image and link" take the image's link out of the note as saved, in
 //                  Live Preview and Reading view, and leave the rest of it: also for an image linked
 //                  alone on two lines, and twice on one line, and for Markdown links whose path has
-//                  brackets (#377) or is in <…> (#447). Delete moves the image to the trash
+//                  brackets (#377) or is in <…> (#447), and links with #invert. Delete moves the image to
+//                  the trash. A web image's links go too, and another web image's link stays, also one
+//                  whose address differs only in its #…
 //   convert        "Convert/compress..." then Process leaves the image's links as written, in Live
 //                  Preview and Reading view: a Markdown link keeps its form, caption and width, and
 //                  takes the new name when a new format gives one (#432). Wikilinks too. With automatic
@@ -27,9 +29,24 @@
 //                  A write that fails after the rename gives the image its old name back
 //   windows        Convert/compress, Crop/rotate/flip and Annotate image open the image right-clicked:
 //                  not an image of the same name beside the note, nor a vault image for a web image
+//   refresh        after Annotate image, Crop/rotate/flip and Convert/compress save over an image, the
+//                  note shows the saved image straight away, and so do Reading view, the link typed
+//                  again, another note that embeds it, the note opened again and the image's own tab.
+//                  With desktop addresses, and with the mobile apps', which have no ?<modified time>
+//                  and showed the old image there until Obsidian restarted (#384): simulated, as this
+//                  window cannot run the mobile apps. Turning the plugin off gives Obsidian back its own
+//                  addresses
+//   phone          with Android's image addresses (http://localhost/_capacitor_file_/…, simulated):
+//                  "Delete image and link" on a vault image takes out its own link, not the note's web
+//                  images' links, and a scroll-wheel resize and a drag of the image's corner save the new
+//                  size in its link, before and after Convert/compress saves over the image
+//   native menus   with Obsidian's "Native menus" on, and never changed, which Obsidian takes as on on
+//                  macOS, the menu is still Obsidian's own, with its name, folder, caption and size
+//                  fields, and so is the "Align image" submenu. A native menu shows only its items'
+//                  titles, so the fields were a blank row (#215)
 //   general        settings put back, no uncaught errors in either window
 //
-// options.suites runs only some of them: main, popout, copy, cut, convert, windows
+// options.suites runs only some of them: main, popout, copy, cut, convert, windows, refresh, phone, native
 //
 // The checks send real mouse and key input through the DevTools protocol, so leave the window alone while
 // they run. The plugin's settings, Obsidian's menu setting, the theme and the clipboard are put back afterwards.
@@ -258,6 +275,20 @@
 			await wait(60);
 		}
 		menusIn(doc).forEach((m) => m.remove());
+	}
+
+	// Obsidian opens a clicked image in a lightbox over the whole window, which also takes the release of a
+	// drag that ends on the image for a click. It stays open once the note is closed, and in the next run,
+	// where it covers every image. Returns whether one was open
+	async function closeLightbox() {
+		const open = () => document.querySelectorAll("body > .lightbox").length;
+		if (!open()) return false;
+		for (let i = 0; i < 10 && open(); i++) {
+			const before = open();
+			await pressEscape(mainWc);
+			await waitFor(() => open() < before, 500, 30);
+		}
+		return true;
 	}
 
 	const viewState = (mode) => ({ type: "markdown", state: { file: NOTE, mode: mode === "reading" ? "preview" : "source", source: false } });
@@ -546,9 +577,15 @@
 		const copy = { suite: "popout window", case: "copy from the menu" };
 		setStatus("popout window · copy from the menu");
 		detach(mainWc);
+		// The focus moves from the main window to the popout window, as when one clicks into it. A page
+		// is told it lost the focus only when its own window loses it: Windows can count the popout
+		// focused from the moment it opens, while the main window's page still counts itself focused, and
+		// focusing the popout again then changes nothing. Each page hears of a change some 400ms or more
+		// after it, so wait for both.
+		remote.getCurrentWindow().focus();
+		await waitFor(() => document.hasFocus(), 3000, 50);
 		p.bw.focus();
-		await wait(300);
-		const focused = !document.hasFocus() && p.win.document.hasFocus();
+		const focused = await waitFor(() => !document.hasFocus() && p.win.document.hasFocus(), 3000, 50);
 		rec(copy, "the popout window has the focus, the main window not", focused, `popout: ${p.win.document.hasFocus()}, main window: ${document.hasFocus()}`, "popout: true, main window: false");
 		await copyChecks(copy, p.leaf, findImg, SIZE, "popout window · copy from the menu", p.wc);
 
@@ -658,12 +695,33 @@
 
 	// A web image from a server that sends no CORS headers, as many sites do
 	const WEB = { name: "web.png", size: [640, 480] };
+	// Two web images in one note, for Cut and Delete
+	const WEB_CAT = "cm-web-cat.png";
+	const WEB_DOG = "cm-web-dog.png";
 	let server = null;
 	let port = 0;
+	// The address Obsidian on Android gives a vault file, each part of the path encoded, with no ? part:
+	// http://localhost/_capacitor_file_/storage/emulated/0/Documents/<vault>/<path>, here at this run's server
+	const PHONE_ROOT = () => `/_capacitor_file_/storage/emulated/0/Documents/${encodeURIComponent(app.vault.getName())}/`;
+	const phoneAddressOf = (path) => `http://127.0.0.1:${port}${PHONE_ROOT()}${path.split("/").map(encodeURIComponent).join("/")}`;
 	async function startWebServer(png) {
 		const http = require("http");
 		server = http.createServer((req, res) => {
-			if ((req.url || "").split("?")[0] !== `/${WEB.name}`) {
+			if ((req.url || "").startsWith(PHONE_ROOT())) {
+				const path = req.url.slice(PHONE_ROOT().length).split("?")[0].split("/").map(decodeURIComponent).join("/");
+				app.vault.adapter.readBinary(path).then(
+					(data) => {
+						res.writeHead(200, { "Content-Type": "image/png", "Cache-Control": "no-store" });
+						res.end(Buffer.from(data));
+					},
+					() => {
+						res.writeHead(404);
+						res.end();
+					}
+				);
+				return;
+			}
+			if (![WEB.name, WEB_CAT, WEB_DOG].includes((req.url || "").split("?")[0].slice(1))) {
 				res.writeHead(404);
 				res.end();
 				return;
@@ -812,9 +870,76 @@
 			want: ["Above", "Below", "", `![[${KEEP}|200]]`],
 			trashed: true,
 		},
+		// What follows "#" in a link, such as the #invert Obsidian inverts an image for in dark themes, was
+		// read as part of the file's name: the menu found no link to the image
+		{
+			key: "cut-wiki-invert",
+			item: "Cut",
+			what: "Cut a wikilink with #invert",
+			lines: (img) => [`Before ![[${img}#invert|300]] after`, "", `![[${KEEP}|200]]`],
+			want: ["Before after", "", `![[${KEEP}|200]]`],
+			clipboard: (img) => `![[${img}#invert|300]]`,
+		},
+		{
+			key: "delete-markdown-invert",
+			item: "Delete image and link",
+			what: "Delete a Markdown link with #invert, with another image's below",
+			lines: (img) => ["Above", `![|300](${img}#invert)`, "Below", "", `![|200](${KEEP}#invert)`],
+			want: ["Above", "Below", "", `![|200](${KEEP}#invert)`],
+			trashed: true,
+		},
 	];
+	// Cut and Delete of a web image took every web image's link in the note, whatever its address, after
+	// asking whether to take them all: one of two web images could not be deleted. web: name is a web
+	// image's, with no file in the vault. The server gives the addresses their port, so it runs first
+	const webEditCases = () => {
+		const link = (name, width) => `![|${width}](http://127.0.0.1:${port}/${name})`;
+		return [
+			{
+				key: "cut-web",
+				item: "Cut",
+				what: "Cut a web image, with another web image below",
+				web: true,
+				name: () => WEB_CAT,
+				lines: () => [`Before ${link(WEB_CAT, 300)} after`, "", link(WEB_DOG, 200)],
+				want: ["Before after", "", link(WEB_DOG, 200)],
+				clipboard: () => link(WEB_CAT, 300),
+			},
+			{
+				key: "delete-web",
+				item: "Delete image and link",
+				what: "Delete a web image, with another web image below",
+				web: true,
+				name: () => WEB_CAT,
+				lines: () => ["Above", link(WEB_CAT, 300), "Below", "", link(WEB_DOG, 200)],
+				want: ["Above", "Below", "", link(WEB_DOG, 200)],
+			},
+			{
+				key: "cut-web-hash",
+				item: "Cut",
+				what: "Cut a web image whose address has a #…, with the same address with another #… below",
+				web: true,
+				name: () => `${WEB_CAT}#one`,
+				lines: () => [`Before ${link(`${WEB_CAT}#one`, 300)} after`, "", link(`${WEB_CAT}#two`, 200)],
+				want: ["Before after", "", link(`${WEB_CAT}#two`, 200)],
+				clipboard: () => link(`${WEB_CAT}#one`, 300),
+			},
+			{
+				key: "delete-web-twice",
+				item: "Delete image and link",
+				what: "Delete a web image linked twice, with another web image between, and confirm deleting both",
+				modes: ["lp"],
+				web: true,
+				name: () => WEB_CAT,
+				lines: () => [link(WEB_CAT, 300), "Between", link(WEB_DOG, 200), "After", link(WEB_CAT, 150), "Last line"],
+				want: ["Between", link(WEB_DOG, 200), "After", "Last line"],
+				asks: true,
+			},
+		];
+	};
 	const MODE_NAME = { lp: "Live Preview", reading: "Reading view" };
-	const fileOfImg = (img) => decodeURIComponent((img.closest(".internal-embed")?.getAttribute("src") || img.getAttribute("src") || "").split("?")[0]).split("/").pop();
+	// A vault image's embed holds its link, with the link's #…, such as #invert
+	const fileOfImg = (img) => decodeURIComponent((img.closest(".internal-embed")?.getAttribute("src")?.split("#")[0] || img.getAttribute("src") || "").split("?")[0]).split("/").pop();
 	const imagesOf = (lf, mode, name) => {
 		const root = lf?.view?.contentEl?.querySelector(mode === "reading" ? ".markdown-preview-view" : ".markdown-source-view");
 		return [...(root?.querySelectorAll("img") || [])].filter((img) => img.isConnected && !img.classList.contains("cm-widgetBuffer") && fileOfImg(img) === name);
@@ -829,12 +954,12 @@
 		return text;
 	}
 
-	async function editCase(c, mode) {
-		const ctx = { suite: "cut and delete", mode: MODE_NAME[mode], case: c.key, what: c.what };
-		setStatus(`cut and delete · ${ctx.mode} · ${c.key}`);
+	async function editCase(c, mode, suite = "cut and delete") {
+		const ctx = { suite, mode: MODE_NAME[mode], case: c.key, what: c.what };
+		setStatus(`${suite} · ${ctx.mode} · ${c.key}`);
 		const name = c.name ? c.name(mode) : `cm-${c.key}-${mode}.png`;
 		const imgPath = `${EDIT_DIR}/${name}`;
-		await ensureBinary(imgPath, await drawPng(SIZE[0], SIZE[1]));
+		if (!c.web) await ensureBinary(imgPath, await drawPng(SIZE[0], SIZE[1]));
 		const path = `${EDIT_DIR}/${c.key}-${mode}.md`;
 		const header = ["# Cut and delete", ""];
 		const trailer = ["", "End of note.", ""];
@@ -883,6 +1008,7 @@
 			}
 			await wait(200);
 		}
+		if (c.web) rec(ctx, "the plugin asks first only when the image is linked more than once", Boolean(dialog) === Boolean(c.asks), dialog ? "asked" : "did not ask", c.asks ? "asked" : "did not ask");
 
 		const want = [...header, ...c.want, ...trailer].join("\n");
 		const saved = await waitForSaved(path, want, 5000);
@@ -895,19 +1021,19 @@
 		await closeMenus(mainWc, document);
 	}
 
-	async function editSuite() {
+	async function editSuite(cases = EDIT_CASES, suite = "cut and delete") {
 		await ensureFolder(EDIT_DIR);
 		await ensureBinary(`${EDIT_DIR}/${KEEP}`, await drawPng(400, 300));
 		// Delete moves the image to the vault's own .trash folder for the run, not the system's trash
 		const trashOption = app.vault.getConfig("trashOption");
 		app.vault.setConfig("trashOption", "local");
 		try {
-			for (const c of EDIT_CASES) {
+			for (const c of cases) {
 				for (const mode of c.modes || ["lp", "reading"]) {
 					try {
-						await editCase(c, mode);
+						await editCase(c, mode, suite);
 					} catch (error) {
-						rec({ suite: "cut and delete", mode: MODE_NAME[mode], case: c.key, what: c.what }, "no error", false, String(error?.stack || error), "no error");
+						rec({ suite, mode: MODE_NAME[mode], case: c.key, what: c.what }, "no error", false, String(error?.stack || error), "no error");
 						await closeMenus(mainWc, document).catch(() => {});
 					}
 				}
@@ -920,6 +1046,15 @@
 				// already closed
 			}
 			testLeaf = null;
+		}
+	}
+
+	async function cutSuite() {
+		await startWebServer(await drawPng(...WEB.size));
+		try {
+			await editSuite([...EDIT_CASES, ...webEditCases()]);
+		} finally {
+			stopWebServer();
 		}
 	}
 
@@ -1323,7 +1458,471 @@
 		}
 	}
 
+	// ---------- suite: refresh
+
+	// After Annotate image, Crop/rotate/flip or Convert/compress saves over an image, the note shows the
+	// saved image, and so do the <img> elements Obsidian draws later. A window shows the picture it loaded
+	// before for an <img> whose address it has loaded before. On the desktop, Obsidian's address for a vault
+	// file ends in ?<modified time>, so a save gives it a new address. The mobile apps' addresses have no ?
+	// part, so they kept showing the old picture until Obsidian restarted (#384). "mobile" gives this
+	// window those addresses: the adapter's getResourcePath, on its class as the mobile apps' is, drops
+	// the ? part. Each save changes the image's size, so its width tells the saved image from the old one.
+	const REFRESH_DIR = `${DIR}/refresh`;
+	const REFRESH_SIZE = [400, 300];
+	const REFRESH_ITEMS = [
+		{ key: "annotate", title: "Annotate image", change: "a stroke past the image's left edge, which widens it" },
+		{ key: "crop", title: "Crop/rotate/flip", change: "a quarter turn" },
+		{ key: "convert", title: "Convert/compress...", change: "PNG to PNG, resized to 200 pixels wide" },
+	];
+	const REFRESH_ADDRESSES = { desktop: "desktop addresses", mobile: "the mobile apps' addresses" };
+	const centreOf = (el) => {
+		const r = el.getBoundingClientRect();
+		return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+	};
+	async function dragTo(w, from, to, steps = 20) {
+		await mouseMove(w, from.x, from.y);
+		await wait(40);
+		await cdp(w, "Input.dispatchMouseEvent", { type: "mousePressed", x: from.x, y: from.y, button: "left", buttons: 1, clickCount: 1 });
+		for (let i = 1; i <= steps; i++) {
+			const x = Math.round(from.x + ((to.x - from.x) * i) / steps);
+			const y = Math.round(from.y + ((to.y - from.y) * i) / steps);
+			await cdp(w, "Input.dispatchMouseEvent", { type: "mouseMoved", x, y, button: "left", buttons: 1 });
+			await wait(16);
+		}
+		await cdp(w, "Input.dispatchMouseEvent", { type: "mouseReleased", x: to.x, y: to.y, button: "left", buttons: 0, clickCount: 1 });
+		await wait(100);
+	}
+	async function widthOfFile(file) {
+		const bitmap = await createImageBitmap(new Blob([await app.vault.readBinary(file)]));
+		const { width } = bitmap;
+		bitmap.close();
+		return width;
+	}
+
+	// Makes the change in the window the menu item opened, and saves. Returns true, or what went wrong
+	async function refreshSave(item) {
+		if (item.key === "annotate") {
+			const modal = await waitFor(() => document.querySelector(".image-converter-annotation-tool-image-annotation-modal"), 3000, 30);
+			// the editor makes its canvas once the image has loaded
+			const canvas = await waitFor(() => modal?.querySelector(".upper-canvas"), 5000, 30);
+			if (!canvas) return "the editor did not open, or its image did not load";
+			await wait(300);
+			const draw = modal.querySelector('button[aria-label="Draw (B)"]');
+			const save = modal.querySelector('button[aria-label="Save (Ctrl/Cmd + S)"]');
+			if (!draw || !save) return "the editor has no Draw or Save button";
+			const d = centreOf(draw);
+			await click(mainWc, d.x, d.y, "left");
+			await wait(150);
+			// the image is centred in the canvas at 80% of its size: from its middle to the margin on its left
+			const c = canvas.getBoundingClientRect();
+			await dragTo(mainWc, { x: Math.round(c.left + c.width / 2), y: Math.round(c.top + c.height / 2) }, { x: Math.round(c.left + 15), y: Math.round(c.top + c.height / 2 + 30) });
+			const s = centreOf(save);
+			await click(mainWc, s.x, s.y, "left");
+			return (await waitFor(() => !modal.isConnected, 10000, 50)) ? true : "the editor is still open after Save";
+		}
+		if (item.key === "crop") {
+			const modal = await waitFor(() => {
+				const el = document.querySelector(".crop-tool-modal");
+				const image = el?.querySelector(".crop-original-image");
+				return image?.complete && image.naturalWidth ? el : null;
+			}, 5000, 30);
+			if (!modal) return "the dialog did not open, or its image did not load";
+			await wait(400);
+			const turn = [...modal.querySelectorAll("button")].find((b) => b.textContent.trim() === "↻");
+			const save = [...modal.querySelectorAll(".crop-modal-buttons button")].find((b) => b.textContent.trim() === "Save");
+			if (!turn || !save) return "the dialog has no ↻ or Save button";
+			const t = centreOf(turn);
+			await click(mainWc, t.x, t.y, "left");
+			await wait(300);
+			const s = centreOf(save);
+			await click(mainWc, s.x, s.y, "left");
+			return (await waitFor(() => !modal.isConnected, 10000, 50)) ? true : "the dialog is still open after Save";
+		}
+		const content = await waitFor(() => document.querySelector(".modal-container .process-single-image-modal"), 3000, 30);
+		if (!content) return "the image's window did not open";
+		const processButton = await waitFor(() => [...content.querySelectorAll("button")].find((b) => b.textContent === "Process"), 8000, 50);
+		if (!processButton) return "the image's window has no Process";
+		processButton.scrollIntoView({ block: "center" });
+		await frames(2);
+		const p = centreOf(processButton);
+		await click(mainWc, p.x, p.y, "left");
+		return (await waitFor(() => !content.isConnected, 15000, 50)) ? true : "the image's window is still open after Process";
+	}
+
+	// Process in the image's window then saves a PNG as a PNG 200 pixels wide
+	function processTo200Wide() {
+		plugin().settings.singleImageModalSettings = {
+			...plugin().settings.singleImageModalSettings,
+			outputFormat: "PNG",
+			quality: 100,
+			resizeMode: "Width",
+			desiredWidth: 200,
+			enlargeOrReduce: "Auto",
+			revertToOriginalIfLarger: false,
+			minimumCompressionSavingsInKB: 0,
+		};
+	}
+
+	async function refreshCase(item, kind) {
+		const ctx = { suite: "refresh", mode: REFRESH_ADDRESSES[kind], case: item.key, what: `${item.title}: ${item.change}` };
+		setStatus(`refresh · ${kind} · ${item.key}`);
+		await closeModals(mainWc, document);
+		closeTestLeaf();
+		await wait(300);
+		const name = `rf-${item.key}-${kind}.png`;
+		const imgPath = `${REFRESH_DIR}/${name}`;
+		const notePath = `${REFRESH_DIR}/rf-${item.key}-${kind}.md`;
+		const otherPath = `${REFRESH_DIR}/rf-${item.key}-${kind}-other.md`;
+		// a new file each run: a run before saved over it, at another size
+		const earlier = app.vault.getAbstractFileByPath(imgPath);
+		if (earlier) await app.vault.delete(earlier);
+		const file = await app.vault.createBinary(imgPath, await drawPng(REFRESH_SIZE[0], REFRESH_SIZE[1]));
+		await ensureFile(notePath, ["# Refresh", "", `![[${name}]]`, "", "Text after the image.", ""].join("\n"));
+		await ensureFile(otherPath, ["# Another note", "", `![[${name}]]`, ""].join("\n"));
+		await wait(400);
+		processTo200Wide();
+
+		const leaves = [];
+		const openIn = async (state) => {
+			const lf = app.workspace.getLeaf("tab");
+			leaves.push(lf);
+			await lf.setViewState({ ...state, active: true });
+			app.workspace.setActiveLeaf(lf, { focus: true });
+			return lf;
+		};
+		const noteState = (path, mode) => ({ type: "markdown", state: { file: path, mode: mode === "reading" ? "preview" : "source", source: false } });
+		// The width and address of each <img> of the image, once it has loaded, waiting a moment for the
+		// width wanted. imgs: the <img> elements to look at
+		const shownImages = async (imgs, want) => {
+			const loaded = () => imgs().filter((i) => i.complete && i.naturalWidth);
+			await waitFor(() => loaded().length && loaded().every((i) => i.naturalWidth === want), 3000, 50);
+			return loaded().map((i) => ({ width: i.naturalWidth, address: decodeURIComponent(i.getAttribute("src") || "").replace(/^.*\//, "…/") }));
+		};
+		const shownText = (shown) => (shown.length ? shown.map((i) => `${i.width} wide (${i.address})`).join(", ") : "no image shown");
+		try {
+			testLeaf = await openIn(noteState(notePath, "lp"));
+			testLeaf.view.editor.setCursor({ line: 0, ch: 0 });
+			const img = await waitFor(() => imagesOf(testLeaf, "lp", name).find((i) => i.complete && i.naturalWidth), 4000);
+			if (!img) return rec(ctx, "image drawn", false, "not drawn", "drawn");
+			img.scrollIntoView({ block: "center" });
+			await frames(2);
+			await wait(200);
+			if (kind === "mobile") {
+				const address = decodeURIComponent(img.getAttribute("src") || "");
+				rec(ctx, "the note's image has an address with no ? part, as on the mobile apps", !address.includes("?"), address.replace(/^.*\//, "…/"), "no ?");
+			}
+
+			await closeMenus(mainWc, document);
+			const chosen = await chooseFromMenu(mainWc, testLeaf, item.title, (lf) => imagesOf(lf, "lp", name)[0]);
+			if (chosen !== true) return rec(ctx, `the menu opens ${item.title}`, false, chosen, "opens");
+			await mouseMove(mainWc, 2, 2);
+			const saved = await refreshSave(item);
+			if (saved !== true) {
+				await closeModals(mainWc, document);
+				return rec(ctx, "the change is saved", false, saved, "saved");
+			}
+			await wait(800);
+			const want = await widthOfFile(file);
+			rec(ctx, "the saved image has a new width", want !== REFRESH_SIZE[0], `${want} wide`, `not ${REFRESH_SIZE[0]} wide`);
+			const check = async (check, imgs) => {
+				const shown = await shownImages(imgs, want);
+				rec(ctx, check, shown.length > 0 && shown.every((i) => i.width === want), shownText(shown), `${want} wide`);
+			};
+
+			await check("Live Preview shows the saved image straight away", () => imagesOf(testLeaf, "lp", name));
+			await testLeaf.setViewState({ ...noteState(notePath, "reading"), active: true });
+			await check("Reading view shows the saved image", () => imagesOf(testLeaf, "reading", name));
+			await testLeaf.setViewState({ ...noteState(notePath, "lp"), active: true });
+			// typed again, the link gets a new embed and <img>
+			const { editor } = testLeaf.view;
+			const line = editor.getValue().split("\n").findIndex((l) => l.includes(name));
+			editor.replaceRange("", { line, ch: 0 }, { line, ch: editor.getLine(line).length });
+			await wait(300);
+			editor.replaceRange(`![[${name}]]`, { line, ch: 0 });
+			editor.setCursor({ line: 0, ch: 0 });
+			await wait(300);
+			await check("Live Preview shows the saved image after its link is typed again", () => imagesOf(testLeaf, "lp", name));
+			const other = await openIn(noteState(otherPath, "lp"));
+			await check("another note that embeds the image, opened after the save, shows it", () => imagesOf(other, "lp", name));
+			await testLeaf.view.save?.();
+			closeTestLeaf();
+			testLeaf = await openIn(noteState(notePath, "lp"));
+			await check("the note closed and opened again shows the saved image", () => imagesOf(testLeaf, "lp", name));
+			const own = app.workspace.getLeaf("tab");
+			leaves.push(own);
+			await own.openFile(file);
+			await check("the image opened in its own tab shows the saved image", () => [...own.view.containerEl.querySelectorAll(".image-container img")]);
+		} finally {
+			await closeModals(mainWc, document).catch(() => {});
+			for (const lf of leaves) {
+				try {
+					lf.detach();
+				} catch (error) {
+					// already closed
+				}
+			}
+			testLeaf = null;
+		}
+	}
+
+	async function refreshSuite() {
+		await ensureFolder(REFRESH_DIR);
+		const { adapter } = app.vault;
+		const proto = Object.getPrototypeOf(adapter);
+		const getResourcePath = proto.getResourcePath;
+		const general = { suite: "refresh", case: "Obsidian's getResourcePath" };
+		const asObsidianMadeIt = () => !Object.hasOwn(adapter, "getResourcePath") && proto.getResourcePath === getResourcePath;
+		if (!asObsidianMadeIt()) return rec(general, "the adapter's getResourcePath is Obsidian's", false, "changed before the suite", "Obsidian's");
+		for (const item of REFRESH_ITEMS) {
+			try {
+				await refreshCase(item, "desktop");
+			} catch (error) {
+				rec({ suite: "refresh", mode: REFRESH_ADDRESSES.desktop, case: item.key }, "no error", false, String(error?.stack || error), "no error");
+			}
+		}
+		rec({ ...general, mode: REFRESH_ADDRESSES.desktop }, "the plugin leaves the adapter's getResourcePath as it was", asObsidianMadeIt(), asObsidianMadeIt() ? "as it was" : "changed", "as it was");
+
+		proto.getResourcePath = function (normalizedPath) {
+			return getResourcePath.call(this, normalizedPath).split("?")[0];
+		};
+		try {
+			for (const item of REFRESH_ITEMS) {
+				try {
+					await refreshCase(item, "mobile");
+				} catch (error) {
+					rec({ suite: "refresh", mode: REFRESH_ADDRESSES.mobile, case: item.key }, "no error", false, String(error?.stack || error), "no error");
+				}
+			}
+			// The plugin turned off gives each saved image its address with no ? part
+			await app.plugins.disablePlugin(ID);
+			await wait(250);
+			const saved = app.vault.getAbstractFileByPath(`${REFRESH_DIR}/rf-annotate-mobile.png`);
+			const address = saved ? app.vault.getResourcePath(saved) : "";
+			const ok = !Object.hasOwn(adapter, "getResourcePath") && saved && !address.includes("?");
+			rec({ ...general, mode: REFRESH_ADDRESSES.mobile }, "turning the plugin off gives the adapter its getResourcePath back, and a saved image its address with no ?", ok, `${Object.hasOwn(adapter, "getResourcePath") ? "the plugin's still on the adapter" : "Obsidian's"}, ${saved ? address.replace(/^.*\//, "…/") : "no saved image"}`, "Obsidian's, …/rf-annotate-mobile.png");
+		} finally {
+			proto.getResourcePath = getResourcePath;
+			if (!plugin()) await useSettings(SETTINGS);
+		}
+	}
+
+	// ---------- suite: phone
+
+	// Obsidian on Android draws a vault image at http://localhost/_capacitor_file_/…, which the plugin took for
+	// a web image's address. "Delete image and link" then looked for the note's web images: with one in the
+	// note, its link was taken out without asking, and the vault image and its own link stayed. And once a
+	// dialog has saved over an image, its address ends in ?<time of the save> until the plugin unloads (see the
+	// refresh suite): a resize then looked for a link to "name.png?<time>", found none and saved no size. This
+	// window cannot run the mobile apps, so the adapter's getResourcePath, on its class as theirs is, gives
+	// Android's addresses at this run's server, which serves the vault's files there.
+	const phoneCases = () => {
+		const web = (query = "") => `![A web image|200](http://127.0.0.1:${port}/${WEB.name}${query})`;
+		return [
+			{
+				key: "phone-delete",
+				item: "Delete image and link",
+				what: "Delete a vault image, in a note with one web image",
+				lines: (img) => ["Above", `![[${img}|300]]`, "Below", "", web()],
+				want: ["Above", "Below", "", web()],
+				trashed: true,
+			},
+			{
+				key: "phone-delete-two-web",
+				item: "Delete image and link",
+				what: "Delete a vault image linked with a Markdown link, in a note with two web images, and confirm if asked",
+				modes: ["lp"],
+				lines: (img) => ["Above", `![|300](${img})`, "Below", "", web("?1"), "", web("?2")],
+				want: ["Above", "Below", "", web("?1"), "", web("?2")],
+				trashed: true,
+			},
+		];
+	};
+
+	async function phoneResize() {
+		const ctx = { suite: "phone", mode: MODE_NAME.lp, case: "phone-resize", what: "Resize a vault image, before and after Convert/compress saves over it" };
+		setStatus("phone · resize");
+		const name = "ph-resize.png";
+		const imgPath = `${REFRESH_DIR}/${name}`;
+		const notePath = `${REFRESH_DIR}/ph-resize.md`;
+		closeTestLeaf();
+		await wait(300);
+		// a new file each run: a run before saved over it, at another size
+		const earlier = app.vault.getAbstractFileByPath(imgPath);
+		if (earlier) await app.vault.delete(earlier);
+		await app.vault.createBinary(imgPath, await drawPng(REFRESH_SIZE[0], REFRESH_SIZE[1]));
+		await ensureFile(notePath, ["# Resize", "", `![[${name}|300]]`, "", "Text after the image.", ""].join("\n"));
+		await wait(400);
+		processTo200Wide();
+
+		const shownImg = () => imagesOf(testLeaf, "lp", name).find((i) => i.complete && i.naturalWidth);
+		const open = async () => {
+			testLeaf = app.workspace.getLeaf("tab");
+			await testLeaf.setViewState({ type: "markdown", state: { file: notePath, mode: "source", source: false }, active: true });
+			app.workspace.setActiveLeaf(testLeaf, { focus: true });
+			testLeaf.view.editor.setCursor({ line: 0, ch: 0 });
+			// the resizer follows the active view: input sent before it does is ignored
+			await waitFor(() => plugin().imageResizer?.markdownView === testLeaf.view, 5000, 100);
+			await waitFor(shownImg, 4000);
+			// the note's lines move while it is first drawn: input sent then can miss the image
+			await wait(700);
+			await frames(2);
+			return shownImg();
+		};
+		const addressText = (img) => decodeURIComponent(img?.getAttribute("src") || "not drawn").replace(/^(http:\/\/[^/]+\/_capacitor_file_\/).*\//, "$1…/");
+		const linkNow = () => testLeaf.view.editor.getValue().split("\n").find((l) => l.includes(name)) || "no link";
+		const scroll = async (up) => {
+			const { x, y } = centreOf(shownImg());
+			await mouseMove(mainWc, x, y);
+			await wait(100);
+			for (let i = 0; i < 2; i++) {
+				await cdp(mainWc, "Input.dispatchMouseEvent", { type: "mouseWheel", x, y, deltaX: 0, deltaY: up ? -100 : 100 });
+				await wait(150);
+			}
+		};
+		// Android's address starts with http://, so the image has no handles, as a web image has none: its
+		// corner is dragged. Both ways, as such an image takes the larger of the two changes
+		const dragCorner = async (dx) => {
+			const r = shownImg().getBoundingClientRect();
+			const from = { x: Math.round(r.right - 3), y: Math.round(r.bottom - 3) };
+			await mouseMove(mainWc, from.x - 40, from.y - 40);
+			await wait(150);
+			await mouseMove(mainWc, from.x - 1, from.y - 1);
+			await wait(150);
+			await dragTo(mainWc, from, { x: from.x + dx, y: from.y + dx }, 8);
+		};
+		const resized = async (when, act) => {
+			const widthOf = () => Math.round(shownImg()?.getBoundingClientRect().width ?? 0);
+			const before = widthOf();
+			await act();
+			await mouseMove(mainWc, 2, 2);
+			// the link is written once the resize ends
+			await wait(1500);
+			await frames(2);
+			if (await closeLightbox()) REPORT.notes.push(`phone: ${when}: Obsidian also opened the image in its lightbox`);
+			const drawn = widthOf();
+			rec(ctx, `${when}: the image is drawn at another width`, drawn > 0 && Math.abs(drawn - before) > 5, `${before} to ${drawn} wide`, "another width");
+			const saved = /\|(\d+)(?:x\d+)?\]\]$/.exec(linkNow());
+			rec(ctx, `${when}: the link holds the width drawn`, Boolean(saved) && Math.abs(Number(saved[1]) - drawn) <= 3, linkNow(), `![[${name}|${drawn}]]`);
+		};
+
+		try {
+			const img = await open();
+			rec(ctx, "the image is drawn at Android's address, with no ? part", img?.getAttribute("src") === phoneAddressOf(imgPath), addressText(img), `http://127.0.0.1:<port>/_capacitor_file_/…/${name}`);
+			if (!img) return;
+			await resized("scrolled smaller, before a save", () => scroll(false));
+			await resized("its corner dragged, before a save", () => dragCorner(40));
+
+			await closeMenus(mainWc, document);
+			const chosen = await chooseFromMenu(mainWc, testLeaf, "Convert/compress...", () => shownImg());
+			if (chosen !== true) return rec(ctx, "the menu opens Convert/compress...", false, chosen, "opens");
+			await mouseMove(mainWc, 2, 2);
+			const saved = await refreshSave({ key: "convert" });
+			if (saved !== true) return rec(ctx, "Convert/compress saves over the image", false, saved, "saved");
+			await wait(800);
+			const after = await waitFor(shownImg, 4000);
+			rec(ctx, "after the save, the image's address ends in ?<time>", /\?\d+$/.test(after?.getAttribute("src") || ""), addressText(after), `…/${name}?<time>`);
+			if (!after) return;
+			await resized("scrolled larger, after the save", () => scroll(true));
+			await resized("its corner dragged, after the save", () => dragCorner(-40));
+
+			await testLeaf.view.save?.();
+			closeTestLeaf();
+			await wait(300);
+			const again = await open();
+			rec(ctx, "the note opened again: the image's address still ends in ?<time>", /\?\d+$/.test(again?.getAttribute("src") || ""), addressText(again), `…/${name}?<time>`);
+			if (again) await resized("scrolled larger, in the note opened again", () => scroll(true));
+		} finally {
+			await closeModals(mainWc, document).catch(() => {});
+			closeTestLeaf();
+		}
+	}
+
+	async function phoneSuite() {
+		await ensureFolder(REFRESH_DIR);
+		await startWebServer(await drawPng(...WEB.size));
+		// The scroll wheel resizes with no key held
+		await useSettings({ ...SETTINGS, scrollwheelModifier: "None" });
+		const proto = Object.getPrototypeOf(app.vault.adapter);
+		const { getResourcePath } = proto;
+		proto.getResourcePath = (normalizedPath) => phoneAddressOf(normalizedPath);
+		try {
+			await editSuite(phoneCases(), "phone");
+			await phoneResize();
+		} finally {
+			proto.getResourcePath = getResourcePath;
+			// turned off and on, the plugin also takes its ?<time of the save> off the addresses
+			await useSettings(SETTINGS);
+			stopWebServer();
+		}
+	}
+
 	// ---------- run
+
+	// ---------- suite: native menus
+
+	async function nativeSuite() {
+		const suite = "native menus";
+		setStatus(suite);
+		closeTestLeaf();
+		testLeaf = app.workspace.getLeaf("tab");
+		await testLeaf.setViewState({ ...viewState("lp"), active: true });
+		app.workspace.setActiveLeaf(testLeaf, { focus: true });
+		if (!(await imageIn(testLeaf))) {
+			rec({ suite }, "image drawn", false, "not drawn", "drawn");
+			return;
+		}
+		// Obsidian's Menu class, from a menu it drew
+		await closeMenus(mainWc, document);
+		const drawn = await openMenu(mainWc, testLeaf);
+		const Menu = plugin().contextMenu.currentMenu?.constructor;
+		await closeMenus(mainWc, document);
+		if (drawn !== true || !Menu) {
+			rec({ suite }, "the plugin's menu opens", false, drawn === true ? "no Menu class" : drawn, "opens");
+			return;
+		}
+		// A native menu would stay on the screen until someone clicks: one about to open is noted, not opened
+		const { showAtPosition } = Menu.prototype;
+		let native = [];
+		Menu.prototype.showAtPosition = function (...args) {
+			if (!this.useNativeMenu) return showAtPosition.apply(this, args);
+			native.push(this);
+			return this;
+		};
+		const orNative = (text) => (native.length ? "a native menu" : text);
+		try {
+			for (const [what, value, taken] of [
+				["on", true, true],
+				["never changed", undefined, process.platform === "darwin"],
+			]) {
+				const ctx = { suite, case: `"Native menus" ${what}` };
+				native = [];
+				app.vault.setConfig("nativeMenus", value);
+				rec(ctx, "Obsidian takes it as", Boolean(Menu.useNativeMenu) === taken, Menu.useNativeMenu ? "on" : "off", taken ? "on" : "off");
+
+				const opened = await openMenu(mainWc, testLeaf);
+				const [menu] = menusIn(document);
+				const fields = [...(menu?.querySelectorAll("input") || [])].filter((i) => i.getBoundingClientRect().width > 0);
+				const labels = fields.map((i) => i.id.replace(/^image-converter-|-input$/g, "")).join(", ");
+				const want = "name, path, caption, width, height";
+				rec(ctx, "the menu shows its fields", opened === true && labels === want, opened === true ? labels || "no fields" : orNative(opened), want);
+				const name = fields.find((i) => i.id === "image-converter-name-input")?.value ?? "no name field";
+				rec(ctx, "the name field has the image's name", name === KEY, name, KEY);
+
+				native = [];
+				const align = menu && menuItem(menu, "Align image");
+				if (align) await mouseMove(mainWc, centreOf(align).x, centreOf(align).y);
+				const titles = () => [...document.querySelectorAll(".menu-item-title")].filter((t) => t.getBoundingClientRect().width > 0).map((t) => t.textContent);
+				const submenu = align && (await waitFor(() => titles().includes("Center") || native.length, 2000));
+				rec(ctx, "Align image opens its submenu in the same style", Boolean(submenu) && !native.length, submenu ? orNative("opens") : align ? "no submenu" : "no Align image item", "opens");
+				await closeMenus(mainWc, document);
+			}
+		} finally {
+			Menu.prototype.showAtPosition = showAtPosition;
+			app.vault.setConfig("nativeMenus", false);
+			await closeMenus(mainWc, document);
+			closeTestLeaf();
+		}
+	}
 
 	async function run(opts) {
 		OPTS = { trials: 5, opens: 10, maxHideMs: 250, ...(opts || {}) };
@@ -1360,6 +1959,7 @@
 			}
 
 			setStatus("setting up");
+			await closeLightbox();
 			// Obsidian's own menus, drawn in the page, not the system's
 			if (app.vault.setConfig && originalNativeMenus !== false) {
 				app.vault.setConfig("nativeMenus", false);
@@ -1377,9 +1977,12 @@
 				["main", "main window", mainSuite],
 				["popout", "popout window", popoutSuite],
 				["copy", "copy", copySuite],
-				["cut", "cut and delete", editSuite],
+				["cut", "cut and delete", cutSuite],
 				["convert", "convert", convertSuite],
 				["windows", "windows", windowsSuite],
+				["refresh", "refresh", refreshSuite],
+				["phone", "phone", phoneSuite],
+				["native", "native menus", nativeSuite],
 			];
 			for (const [key, suite, runSuite] of suites) {
 				if (!runs(key)) continue;

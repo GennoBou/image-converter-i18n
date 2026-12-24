@@ -23,8 +23,8 @@ const DIR = "_pi/context-menu";
 // entry matches fails any more, the report says so: remove the entry then.
 const KNOWN = [];
 
-// main window, popout window, copy, cut and delete, convert, windows
-const SUITES = ["main", "popout", "copy", "cut", "convert", "windows"];
+// main window, popout window, copy, cut and delete, convert, windows, refresh, phone, native menus
+const SUITES = ["main", "popout", "copy", "cut", "convert", "windows", "refresh", "phone", "native"];
 
 function parseArgs(argv) {
 	return parseCommonArgs(argv, {
