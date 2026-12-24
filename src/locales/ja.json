@@ -882,5 +882,13 @@
   "The next drop or paste will be saved without conversion.": "次回のドラッグ＆ドロップまたは貼り付けは変換せずに保存されます。",
   "Skip cancelled.": "スキップをキャンセルしました。",
   "Conversion skipped for this drop/paste.": "今回のドラッグ＆ドロップ/貼り付けでは変換をスキップしました。",
-  "Nothing to save: the image is unchanged": "保存する変更がありません：画像は変更されていません"
+  "Nothing to save: the image is unchanged": "保存する変更がありません：画像は変更されていません",
+  "💬 Caption": "💬 キャプション",
+  "Shown under the image": "画像の下に表示されます",
+  "Size saved in the link": "リンクに保存するサイズ",
+  "Width only keeps the image in proportion, as Obsidian's own resize does. An image the preset stretches gets its height too.": "「幅のみ」は Obsidian 標準のリサイズと同様に比率を維持します。プリセットで引き伸ばされた画像には高さも保存されます。",
+  "What a drag or scroll resize writes in the image's link. Width only is what Obsidian's own resize saves, and keeps the image in proportion. An image you stretch gets its height too, so it stays stretched.": "ドラッグまたはスクロールによるリサイズ時に画像のリンクへ書き込む形式です。「幅のみ」は Obsidian 標準のリサイズと同じで比率を維持します。引き伸ばした画像には、その状態を維持するため高さも保存されます。",
+  "Width only (|500)": "幅のみ (|500)",
+  "Width and height (|500x375)": "幅と高さ (|500x375)",
+  "Size in the Link: {value}": "リンク内のサイズ: {value}"
 }

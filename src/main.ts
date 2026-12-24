@@ -50,13 +50,15 @@ import { PresetSelectionModal } from "./PresetSelectionModal";
 import { ConversionSkip } from "./ConversionSkip";
 import { toggleBodyClass } from './utils/windowBodies';
 
-/** The presets a dropped or pasted image is saved with. */
+/** The presets a dropped or pasted image is saved with, and its caption. */
 interface ChosenPresets {
     selectedConversionPreset: ConversionPreset;
     selectedFilenamePreset: FilenamePreset;
     selectedFolderPreset: FolderPreset;
     selectedLinkFormatPreset: LinkFormatPreset;
     selectedResizePreset: NonDestructiveResizePreset;
+    /** The caption typed in the preset window, or "" for none. */
+    caption: string;
 }
 
 export default class ImageConverterPlugin extends Plugin {
@@ -789,10 +791,11 @@ export default class ImageConverterPlugin extends Plugin {
      * window closes without going on (Cancel, Escape, or the window closed without Apply): the
      * image is then not saved, and its drop or paste goes on with its other images.
      *
+     * @param image - The dropped or pasted image, which the preset window shows.
      * @param conversionOff - Whether the image is saved without conversion, so the preset window
      * shows its conversion choices greyed out.
      */
-    private async choosePresets(conversionOff = false): Promise<ChosenPresets | null> {
+    private async choosePresets(image: File, conversionOff = false): Promise<ChosenPresets | null> {
         const { modalBehavior } = this.settings;
         let showModal = modalBehavior === "always";
 
@@ -815,13 +818,15 @@ export default class ImageConverterPlugin extends Plugin {
                 new PresetSelectionModal(
                     this.app,
                     this.settings,
-                    (conversionPreset, filenamePreset, folderPreset, linkFormatPreset, resizePreset) => {
+                    image,
+                    (conversionPreset, filenamePreset, folderPreset, linkFormatPreset, resizePreset, caption) => {
                         resolve({
                             selectedConversionPreset: conversionPreset,
                             selectedFilenamePreset: filenamePreset,
                             selectedFolderPreset: folderPreset,
                             selectedLinkFormatPreset: linkFormatPreset,
                             selectedResizePreset: resizePreset,
+                            caption,
                         });
                     },
                     this,
@@ -859,6 +864,7 @@ export default class ImageConverterPlugin extends Plugin {
                 this.settings.nonDestructiveResizeSettings.resizePresets,
                 'Resize'
             ),
+            caption: "",
         };
     }
 
@@ -895,7 +901,7 @@ export default class ImageConverterPlugin extends Plugin {
             try {
                 // The presets this image is saved with. Without any, its question or preset window was
                 // closed without going on, and the image is not saved.
-                const presets = await this.choosePresets(!this.settings.enableDropPasteConversion || skipConversion);
+                const presets = await this.choosePresets(file, !this.settings.enableDropPasteConversion || skipConversion);
                 if (!presets) return;
                 const {
                     selectedConversionPreset,
@@ -903,6 +909,7 @@ export default class ImageConverterPlugin extends Plugin {
                     selectedFolderPreset,
                     selectedLinkFormatPreset,
                     selectedResizePreset,
+                    caption,
                 } = presets;
                 const convert = this.convertsImage(file, selectedConversionPreset, skipConversion);
 
@@ -984,7 +991,7 @@ export default class ImageConverterPlugin extends Plugin {
                     // - If a file exists and the preset is set to "reuse," insert a link to the existing file and skip processing.
                     if (existingFile && selectedFilenamePreset && selectedFilenamePreset.conflictResolution === "reuse") {
                         try {
-                            await this.insertLinkAtCursorPosition(editor, existingFile.path, cursor, selectedLinkFormatPreset, selectedResizePreset);
+                            await this.insertLinkAtCursorPosition(editor, existingFile.path, cursor, selectedLinkFormatPreset, selectedResizePreset, caption);
                         } catch (error) {
                             const errorMessage = error instanceof Error ? error.message : String(error);
                             console.error("Failed to insert link for reused file:", errorMessage);
@@ -1010,7 +1017,7 @@ export default class ImageConverterPlugin extends Plugin {
 
                         // Insert a link to the newly created (but unprocessed) file.
                         try {
-                            await this.insertLinkAtCursorPosition(editor, tfile.path, cursor, selectedLinkFormatPreset, selectedResizePreset);
+                            await this.insertLinkAtCursorPosition(editor, tfile.path, cursor, selectedLinkFormatPreset, selectedResizePreset, caption);
                         } catch (error) {
                             const errorMessage = error instanceof Error ? error.message : String(error);
                             console.error("Failed to insert link for skipped conversion:", errorMessage);
@@ -1095,7 +1102,7 @@ export default class ImageConverterPlugin extends Plugin {
                             // Step 3.5.5: Insert Link into Editor
                             // - Insert the Markdown link to the newly created image file into the editor at the current cursor position.
                             try {
-                                await this.insertLinkAtCursorPosition(editor, linkPath, cursor, selectedLinkFormatPreset, selectedResizePreset);
+                                await this.insertLinkAtCursorPosition(editor, linkPath, cursor, selectedLinkFormatPreset, selectedResizePreset, caption);
                             } catch (error) {
                                 const errorMessage = error instanceof Error ? error.message : String(error);
                                 console.error("Failed to insert link after processing:", errorMessage);
@@ -1128,7 +1135,7 @@ export default class ImageConverterPlugin extends Plugin {
                     // - If further processing is skipped due to filename conflict resolution, insert a link to an existing file (if applicable).
                     if (existingFile) {
                         try {
-                            await this.insertLinkAtCursorPosition(editor, existingFile.path, cursor, selectedLinkFormatPreset, selectedResizePreset);
+                            await this.insertLinkAtCursorPosition(editor, existingFile.path, cursor, selectedLinkFormatPreset, selectedResizePreset, caption);
                         } catch (error) {
                             const errorMessage = error instanceof Error ? error.message : String(error);
                             console.error("Failed to insert link for skipped processing:", errorMessage);
@@ -1185,7 +1192,7 @@ export default class ImageConverterPlugin extends Plugin {
             let counterName: string | undefined;
             // The presets this image is saved with. Without any, its question or preset window was
             // closed without going on, and the image is not saved.
-            const presets = await this.choosePresets(!this.settings.enableDropPasteConversion || skipConversion);
+            const presets = await this.choosePresets(file, !this.settings.enableDropPasteConversion || skipConversion);
             if (!presets) return;
             const {
                 selectedConversionPreset,
@@ -1193,6 +1200,7 @@ export default class ImageConverterPlugin extends Plugin {
                 selectedFolderPreset,
                 selectedLinkFormatPreset,
                 selectedResizePreset,
+                caption,
             } = presets;
             const convert = this.convertsImage(file, selectedConversionPreset, skipConversion);
             // Step 3.2: Determine Destination and Filename
@@ -1279,7 +1287,7 @@ export default class ImageConverterPlugin extends Plugin {
                     // - If the file exists and the preset is set to "reuse," insert a link to the existing file.
                     if (existingFile && selectedFilenamePreset && selectedFilenamePreset.conflictResolution === "reuse") {
                         try {
-                            await this.insertLinkAtCursorPosition(editor, existingFile.path, cursor, selectedLinkFormatPreset, selectedResizePreset);
+                            await this.insertLinkAtCursorPosition(editor, existingFile.path, cursor, selectedLinkFormatPreset, selectedResizePreset, caption);
                         } catch (error) {
                             const errorMessage = error instanceof Error ? error.message : String(error);
                             console.error("Failed to insert link for reused file:", errorMessage);
@@ -1304,7 +1312,7 @@ export default class ImageConverterPlugin extends Plugin {
 
                         // Insert a link to the newly created (unprocessed) file.
                         try {
-                            await this.insertLinkAtCursorPosition(editor, tfile.path, cursor, selectedLinkFormatPreset, selectedResizePreset);
+                            await this.insertLinkAtCursorPosition(editor, tfile.path, cursor, selectedLinkFormatPreset, selectedResizePreset, caption);
                         } catch (error) {
                             const errorMessage = error instanceof Error ? error.message : String(error);
                             console.error("Failed to insert link for skipped conversion:", errorMessage);
@@ -1386,7 +1394,7 @@ export default class ImageConverterPlugin extends Plugin {
                             // Step 3.5.5: Insert Link into Editor
                             // - Insert the link to the new image into the editor.
                             try {
-                                await this.insertLinkAtCursorPosition(editor, linkPath, cursor, selectedLinkFormatPreset, selectedResizePreset);
+                                await this.insertLinkAtCursorPosition(editor, linkPath, cursor, selectedLinkFormatPreset, selectedResizePreset, caption);
                             } catch (error) {
                                 const errorMessage = error instanceof Error ? error.message : String(error);
                                 console.error("Failed to insert link after processing:", errorMessage);
@@ -1416,7 +1424,7 @@ export default class ImageConverterPlugin extends Plugin {
                     // - If skipping, insert a link to an existing file or do nothing.
                     if (existingFile) {
                         try {
-                            await this.insertLinkAtCursorPosition(editor, existingFile.path, cursor, selectedLinkFormatPreset, selectedResizePreset);
+                            await this.insertLinkAtCursorPosition(editor, existingFile.path, cursor, selectedLinkFormatPreset, selectedResizePreset, caption);
                         } catch (error) {
                             const errorMessage = error instanceof Error ? error.message : String(error);
                             console.error("Failed to insert link for skipped processing:", errorMessage);
@@ -1451,7 +1459,8 @@ export default class ImageConverterPlugin extends Plugin {
         linkPath: string,
         cursor: EditorPosition,
         selectedLinkFormatPreset?: LinkFormatPreset,
-        selectedResizePreset?: NonDestructiveResizePreset
+        selectedResizePreset?: NonDestructiveResizePreset,
+        caption = ""
     ) {
         const activeFile = this.app.workspace.getActiveFile();
 
@@ -1472,7 +1481,8 @@ export default class ImageConverterPlugin extends Plugin {
                 linkFormatPresetToUse?.linkFormat || "wikilink",
                 linkFormatPresetToUse?.pathFormat || "shortest",
                 activeFile,
-                resizePresetToUse // Now using the selected resize preset
+                resizePresetToUse, // Now using the selected resize preset
+                caption
             );
 
             // In a table a "|" ends the cell, and a size's "|" would cut the link in two (#568): Obsidian reads
